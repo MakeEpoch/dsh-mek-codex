@@ -27,8 +27,14 @@ export function buildSessionRows(items, { source, navigation, selectedId, matche
   const sections = navigation?.sections ?? [];
   const projectMap = new Map(projects.map(project => [project.id, []]));
   const sectionMap = new Map(sections.map(section => [section.id, []]));
+  const runningProjects = new Set();
+  const unreadProjects = new Set();
   const pinned = []; const others = [];
   for (const thread of list) {
+    if (thread.projectId) {
+      if (runningOf?.(thread)) runningProjects.add(thread.projectId);
+      else if (thread.readState?.firstUnread) unreadProjects.add(thread.projectId);
+    }
     if (thread.pinned) pinned.push(thread);
     else if (thread.section?.id && sectionMap.has(thread.section.id)) sectionMap.get(thread.section.id).push(thread);
     else if (thread.projectId && projectMap.has(thread.projectId)) projectMap.get(thread.projectId).push(thread);
@@ -48,6 +54,8 @@ export function buildSessionRows(items, { source, navigation, selectedId, matche
     if (matchesOnly && !threads.length) return;
     rows.push({
       kind: 'group', cwd: `project:${project.id}`, label: project.name, count: threads.length,
+      running: runningProjects.has(project.id),
+      unread: unreadProjects.has(project.id),
       projectId: project.id, nativeId: project.nativeId, roots: project.roots, groupType: 'project',
       defaultCollapsed: !matchesOnly && (typeof project.expanded === 'boolean'
         ? !project.expanded

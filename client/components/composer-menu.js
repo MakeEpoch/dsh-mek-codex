@@ -37,19 +37,21 @@ export function ComposerMenu({ label, trigger, buttonClass = 'cp-icon-btn', alig
     open ? h('div', { id, role: 'menu', 'aria-label': label, className: `cp-popover cp-composer-popover ${align === 'left' ? 'cp-popover-left' : ''}` }, children(() => close())) : null);
 }
 
-export function ApprovalMenu({ reviewer = 'user', onChange, disabled, running }) {
+export function ApprovalMenu({ reviewer = 'user', reviewerOverride, onChange, disabled, running }) {
   const automatic = reviewer === 'auto_review' || reviewer === 'guardian_subagent';
+  const selected = reviewerOverride === null ? 'default' : automatic ? 'auto_review' : 'user';
   const options = [
     { value: 'user', label: '请求批准', description: '需要批准的操作由你确认', icon: 'hand' },
     { value: 'auto_review', label: '帮我批准', description: '先自动审核风险，必要时再请求批准', icon: 'shield' },
+    { value: 'default', label: '跟随 Codex', description: '使用此工作目录的 Codex 审批设置', icon: 'settings' },
   ];
   return h(ComposerMenu, { label: '审批方式', align: 'left', disabled, buttonClass: 'cp-approval-mode',
     trigger: h(React.Fragment, null, h(Icon, { name: automatic ? 'shield' : 'hand', size: 14 }), automatic ? '帮我批准' : '请求批准') }, close => h(React.Fragment, null,
     h('div', { className: 'cp-composer-menu-heading' }, '应如何批准 Codex 操作？', h('a', { href: 'https://learn.chatgpt.com/docs/app-server#approvals', target: '_blank', rel: 'noreferrer', role: 'menuitem' }, '了解更多')),
-    options.map(option => h('button', { key: option.value, type: 'button', role: 'menuitemradio', 'aria-checked': automatic === (option.value === 'auto_review'), disabled,
+    options.map(option => h('button', { key: option.value, type: 'button', role: 'menuitemradio', 'aria-checked': selected === option.value, disabled,
       onClick: async () => { if (await onChange?.(option.value) !== false) close(); } },
     h(Icon, { name: option.icon, size: 17 }), h('span', { className: 'cp-composer-choice' }, h('strong', null, option.label), h('small', null, option.description)),
-    automatic === (option.value === 'auto_review') ? h(Icon, { name: 'check', size: 15 }) : null)),
+    selected === option.value ? h(Icon, { name: 'check', size: 15 }) : null)),
     running ? h('p', { className: 'cp-composer-menu-note' }, '切换从下一轮生效，当前请求仍按原方式处理。') : null));
 }
 

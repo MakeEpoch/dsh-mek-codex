@@ -46,9 +46,10 @@ export function apply(ctx, config = {}) {
   const eventStream = createEventStream(hub, eventBatch, localActivity.subscribe);
   const stopActivity = observer.subscribe((method, params) => {
     if (method === 'observer/disconnected') hub.push('observer/disconnected');
+    else if (method === 'thread/readState/changed') hub.push(method, params);
     else if (params?.threadId && ['thread/status/changed', 'turn/started', 'turn/completed'].includes(method)) {
       const running = method === 'thread/status/changed' ? params.status?.type === 'active' : method === 'turn/started';
-      hub.push('observer/activity', { threadId: params.threadId, running });
+      hub.push('observer/activity', { threadId: params.threadId, running, completed: method === 'turn/completed' });
     }
   });
   handlers.sync = createThreadSync(runtime, hub, observer, localActivity);
@@ -114,8 +115,8 @@ export function apply(ctx, config = {}) {
   ctx.effect(() => {
     void runtime.start();
     const disposeRpcs = [ENDPOINT, LEGACY_ENDPOINT].map(registerRpc);
-    disposeRpcs.push(ctx.connection.fetch.register({ path: `/api/${ENDPOINT}/file`, methods: ['GET', 'HEAD'], fetch: files.fetch }));
-    disposeRpcs.push(ctx.connection.fetch.register({ path: `/api/${ENDPOINT}/events`, methods: ['GET'], fetch: eventStream.fetch }));
+    disposeRpcs.push(ctx.connection.fetch.register({ path: `/api/${ENDPOINT}/file`, methods: ['GET', 'HEAD'], requestBody: 'buffered', fetch: files.fetch }));
+    disposeRpcs.push(ctx.connection.fetch.register({ path: `/api/${ENDPOINT}/events`, methods: ['GET'], requestBody: 'buffered', fetch: eventStream.fetch }));
     return async () => {
       eventStream.close();
       threadFeed.close();

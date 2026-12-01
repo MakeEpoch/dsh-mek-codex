@@ -147,12 +147,12 @@ export function useActions({ client, pushNotice, setBusy, setPresence, setOccupi
   );
 
   const steer = useCallback(
-    async (threadId, text) => {
+    async (threadId, text, attachments = []) => {
       const value = String(text ?? '').trim();
-      if (!value) return;
+      if (!value && !attachments.length) return;
       setBusy(true);
       try {
-        await client.steer({ threadId, text: value });
+        await client.steer({ threadId, text: value, images: attachments.map(file => file.path) });
         return true;
       } catch (cause) {
         pushNotice(`插话失败：${cause?.message || cause}`);
@@ -180,14 +180,14 @@ export function useActions({ client, pushNotice, setBusy, setPresence, setOccupi
   );
 
   const queueAdd = useCallback(
-    async (threadId, text) => {
+    async (threadId, text, attachments = []) => {
       const value = String(text ?? '').trim();
-      if (!value) return;
+      if (!value && !attachments.length) return;
       setBusy(true);
       try {
-        await client.queueAdd({ threadId, text: value });
-        const listed = await client.queueList({ threadId });
-        setThreadRuntime(threadId, { queueCount: (listed.data ?? []).length });
+        await client.queueAdd({ threadId, text: value, images: attachments.map(file => file.path) });
+        const listed = await client.queueList({ threadId }).catch(() => null);
+        if (listed?.data) setThreadRuntime(threadId, { queueCount: listed.data.length });
         pushNotice('已加入队列');
         return true;
       } catch (cause) {

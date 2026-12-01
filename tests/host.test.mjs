@@ -129,6 +129,32 @@ test('writes require an explicitly entered thread', async t => {
     await assert.rejects(handlers[name]({ threadId: 't1', text: 'hello', model: 'example' }), { code: 'not-owned' });
   }
 });
+test('steering and queueing preserve image-only and mixed inputs', async t => {
+  const { handlers, runtime, hub } = setup(t);
+  const path = '/tmp/codex-fixture.png';
+  const image = { type: 'localImage', path };
+  const calls = [];
+  runtime.request = async (...args) => { calls.push(args); return {}; };
+  hub.push('turn/started', { threadId: 't1', turn: { id: 'active' } });
+  await handlers.steer({ threadId: 't1', images: [path] });
+  await handlers['queue.add']({ threadId: 't1', text: 'context', images: [path] });
+  assert.deepEqual(calls[0].slice(0, 2), ['turn/steer', { threadId: 't1', expectedTurnId: 'active', input: [image] }]);
+  assert.equal(calls[1][0], 'thread/queue/add');
+  assert.deepEqual(calls[1][1].input, [{ type: 'text', text: 'context', text_elements: [] }, image]);
+});
+test('native read state is listed and marked against the revision the viewer saw', async t => {
+  const { handlers, runtime } = setup(t);
+  const readState = { firstUnread: { type: 'turn', turnId: 'complete' }, revision: 'revision-2' };
+  runtime.owns.clear();
+  runtime.request = async (method, params) => {
+    if (method === 'thread/list') return { data: [{ id: 't1' }], readStates: { t1: readState } };
+    assert.equal(method, 'thread/readState/update');
+    assert.deepEqual(params, { threadId: 't1', expectedRevision: readState.revision, operation: { type: 'read' } });
+    return { readState: { firstUnread: null, revision: 'revision-3' } };
+  };
+  assert.deepEqual((await handlers.list({})).data[0].readState, readState);
+  assert.deepEqual(await handlers['read.mark']({ threadId: 't1', expectedRevision: readState.revision }), { readState: { firstUnread: null, revision: 'revision-3' } });
+});
 test('initial and reset event cursors recover approvals and current ownership', async t => {
   const { handlers, approvals, hub } = setup(t);
   hub.push('turn/started', { threadId: 't1', turn: { id: 'turn-1' } });
@@ -153,6 +179,8 @@ test('new and legacy RPC routes reject inherited methods and dispose cleanly', a
   const { dir } = setup(t); const routes = new Map(); let cleanup;
   apply({ connection: { fetch: { register(route) { routes.set(route.path, route); return () => routes.delete(route.path); } } }, effect(fn) { cleanup = fn(); } }, { stateDir: dir, codexBin: '/nonexistent/mek-codex' });
   try {
+    assert.equal(routes.get('/api/dsh-mek-codex/file').requestBody, 'buffered');
+    assert.equal(routes.get('/api/dsh-mek-codex/events').requestBody, 'buffered');
     for (const endpoint of ['dsh-mek-codex', 'dsh-codex-panel']) {
       const route = routes.get(`/api/${endpoint}`);
       for (const method of ['health', 'toString', '__proto__']) {

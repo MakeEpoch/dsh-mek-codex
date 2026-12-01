@@ -85,8 +85,10 @@ const client = { read: async () => ({ id: 't1', title: 'Chat' }), turns: async (
 
 test('normal pending and running sends have no warning, preserve the send lock and allow steering', async t => {
   const root = await renderRoot(t);
-  let steered;
-  const props = { client, threadId: 't1', connected: true, draftSnapshot: { text: 'supplement' }, onSteer: async (...args) => { steered = args; return true; } };
+  let steered, accepted = false;
+  const image = { path: '/example/image.png', name: 'image.png' };
+  const props = { client, threadId: 't1', connected: true, draftSnapshot: { text: '', attachments: [image] },
+    onSteer: async (...args) => { steered = args; return accepted; } };
   await act(async () => root.render(h(Conversation, { ...props, runtime: { presence: { owned: true, resumeSafe: false, sendStatus: 'sending' } } })));
   assert.equal(document.querySelector('.cp-unsafe-banner'), null);
   assert.equal(document.querySelector('[aria-label="发送"]').disabled, true);
@@ -96,9 +98,14 @@ test('normal pending and running sends have no warning, preserve the send lock a
   } })));
   assert.equal(document.querySelector('.cp-unsafe-banner'), null);
   assert.ok(document.querySelector('[aria-label="中断"]'));
-  const supplement = [...document.querySelectorAll('button')].find(button => button.textContent === '发送补充');
+  assert.doesNotMatch(document.querySelector('.cp-composer').textContent, /正在处理/);
+  const supplement = document.querySelector('[aria-label="发送补充"]');
   await act(async () => supplement.click());
-  assert.deepEqual(steered, ['t1', 'supplement']);
+  assert.deepEqual(steered, ['t1', '', [image]]);
+  assert.ok(document.querySelector('[aria-label="移除 image.png"]'));
+  accepted = true;
+  await act(async () => supplement.click());
+  assert.equal(document.querySelector('[aria-label="移除 image.png"]'), null);
   await act(async () => root.render(h(Conversation, { ...props, runtime: {
     presence: { owned: true, resumeSafe: true, sendStatus: 'idle' }, unsafe: { message: 'stale failure' },
   } })));
@@ -116,7 +123,7 @@ test('unknown sends keep the warning and text/image recovery, including legacy p
   const restore = [...document.querySelectorAll('button')].find(button => button.textContent === '恢复草稿');
   await act(async () => restore.click());
   assert.equal(document.querySelector('textarea').value, 'retained draft');
-  assert.match(document.querySelector('.cp-chip').textContent, /image.png/);
+  assert.ok(document.querySelector('[aria-label="移除 image.png"]'));
   assert.equal(document.querySelector('[aria-label="发送"]').disabled, true);
   await act(async () => root.render(h(Conversation, { client, threadId: 't1', connected: true,
     runtime: { ...runtime, presence: { owned: true, resumeSafe: false } },

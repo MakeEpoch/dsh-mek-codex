@@ -33,7 +33,7 @@ export function useSessionList({ client, connected, query, cwd, archived, setPre
       loading: reset && (previous.key !== key || !previous.items.length && !previous.navigation),
       updating: reset, loadingMore: !reset, error: '',
     }));
-    const request = { key, reset, controller };
+    const request = { key, reset, controller, changedReadStates: new Map() };
     request.promise = (async () => {
       try {
         const result = await Promise.resolve().then(() => controller.signal.aborted ? null : client.list({ cursor: nextCursor ?? undefined, limit: PAGE_SIZE, searchTerm: query || undefined, cwd: cwd || undefined, archived }, controller.signal));
@@ -45,9 +45,11 @@ export function useSessionList({ client, connected, query, cwd, archived, setPre
             if (!thread?.id) continue;
             const existing = map.get(thread.id);
             const sameSection = existing?.section?.id === thread.section?.id && existing?.pinned === thread.pinned;
-            map.set(thread.id, thread.sectionPosition == null && sameSection && existing?.sectionPosition != null
+            const row = thread.sectionPosition == null && sameSection && existing?.sectionPosition != null
               ? { ...thread, sectionPosition: existing.sectionPosition }
-              : thread);
+              : thread;
+            map.set(thread.id, request.changedReadStates.has(thread.id)
+              ? { ...row, readState: request.changedReadStates.get(thread.id) } : row);
           }
           return { ...previous, key, items: [...map.values()], navigation: result.navigation ?? previous.navigation,
             cursor: result.nextCursor ?? null, loading: false, updating: false, loadingMore: false, error: '', stale: false, ready: true };
@@ -77,6 +79,16 @@ export function useSessionList({ client, connected, query, cwd, archived, setPre
   }, [fetchPage, connected]);
 
   const refreshList = useCallback(options => fetchPage(null, { reset: true, force: options?.force === true }), [fetchPage]);
+  const updateReadState = useCallback((id, readState, expectedRevision) => {
+    const changes = pending.current?.changedReadStates;
+    const canReplace = previous => !expectedRevision || !previous || previous.revision === expectedRevision;
+    if (changes && canReplace(changes.get(id))) changes.set(id, readState);
+    setState(previous => {
+      const row = previous.items.find(thread => thread.id === id);
+      if (!row || row.readState?.revision === readState.revision || !canReplace(row.readState)) return previous;
+      return { ...previous, items: previous.items.map(thread => thread === row ? { ...thread, readState } : thread) };
+    });
+  }, []);
   const loadMore = useCallback(() => {
     const current = stateRef.current;
     if (!connected || current.key !== key || !current.ready || !current.cursor || pending.current) return;
@@ -85,5 +97,5 @@ export function useSessionList({ client, connected, query, cwd, archived, setPre
 
   // Do not paint old unfiltered results while a different query is pending.
   const view = state.key === key ? state : { ...state, items: [], cursor: null, loading: connected, updating: false, error: '', stale: false, ready: false };
-  return { ...view, navigation: state.navigation, knownCwds, knownSources, refreshList, loadMore };
+  return { ...view, navigation: state.navigation, knownCwds, knownSources, refreshList, loadMore, updateReadState };
 }

@@ -141,6 +141,54 @@ test('local activity marks and sorts unopened chats from the shared event stream
   assert.equal(lists, 2);
 });
 
+test('a folded project shows active work, then a completed chat stays unread until viewed', async t => {
+  const root = dom(t);
+  Object.defineProperty(document, 'hidden', { value: false, configurable: true });
+  let publish, readState = { firstUnread: null, revision: 'initial' };
+  const marks = [];
+  const api = {
+    ...client,
+    list: async () => ({ navigation, data: [{ ...meta, readState }] }),
+    read: async () => ({ ...meta, readState }),
+    events: async () => ({ lastSeq: 1, streamId: 'fixture', health: { status: 'connected' } }),
+    markRead: async params => {
+      marks.push(params);
+      readState = { firstUnread: null, revision: 'seen' };
+      return { readState };
+    },
+  };
+  const sharedEvents = { subscribe(_topic, listener) { publish = listener; return () => {}; } };
+  const batch = (lastSeq, payload) => publish('batch', { streamId: 'fixture', lastSeq, ...payload });
+  await act(async () => root.render(h(Panel, { client: api, sharedEvents })));
+  await act(async () => publish('ready', {}));
+  await click('Example project');
+  assert.equal(document.querySelector('.cp-thread'), null);
+  await act(async () => batch(2, { presence: { t1: { owned: true, running: true } } }));
+  assert.ok(document.querySelector('.cp-group[aria-expanded="false"] .cp-spinner'));
+  await click('Example project');
+  assert.equal(document.querySelector('.cp-group[aria-expanded="true"] .cp-spinner'), null);
+  assert.ok(document.querySelector('.cp-thread .cp-spinner'));
+  await click('Example project');
+  assert.ok(document.querySelector('.cp-group[aria-expanded="false"] .cp-spinner'));
+  readState = { firstUnread: { type: 'turn', turnId: 'turn-1' }, revision: 'complete' };
+  await act(async () => batch(3, {
+    presence: { t1: { owned: true, running: false } },
+    events: [{ seq: 3, method: 'thread/readState/changed', at: Date.now(), params: { threadId: 't1', readState } }],
+  }));
+  assert.equal(document.querySelector('.cp-group .cp-spinner'), null);
+  assert.ok(document.querySelector('.cp-group[aria-expanded="false"] .cp-unread-dot'));
+  await click('Example project');
+  assert.equal(document.querySelector('.cp-group[aria-expanded="true"] .cp-unread-dot'), null);
+  assert.ok(document.querySelector('.cp-thread .cp-unread-dot'));
+  assert.deepEqual(marks, []);
+  await click('Example conversation');
+  assert.match(document.body.textContent, /Example response/);
+  assert.deepEqual(marks, [{ threadId: 't1', expectedRevision: 'complete' }]);
+  assert.equal(document.querySelector('.cp-thread .cp-unread-dot'), null);
+  await click('Example project');
+  assert.equal(document.querySelector('.cp-group[aria-expanded="false"] .cp-unread-dot'), null);
+});
+
 test('shared readonly preview starts from SSE, marks the list and only requests a cursor gap', async t => {
   const root = dom(t);
   Object.defineProperty(document, 'hidden', { value: false, configurable: true });
@@ -300,6 +348,40 @@ test('owned conversation renders settings, approvals and restores text and image
   assert.match(document.body.textContent, /推理档/);
 });
 
+test('draft and sent thumbnails open an image dialog and preserve draft removal', async t => {
+  const root = dom(t);
+  const path = '/example/image.png';
+  const requests = [];
+  const api = {
+    ...client,
+    fileUrl: params => `/api/file?${new URLSearchParams(params)}`,
+    filePreview: async params => { requests.push(params); },
+    turns: async () => ({ turns: [{ ...turns[0], items: [{ id: 'u', type: 'userMessage', content: [{ type: 'localImage', path }] }] }] }),
+  };
+  await act(async () => root.render(h(Conversation, {
+    client: api, threadId: 't1', connected: true, runtime: { presence: { owned: true } },
+    draftSnapshot: { attachments: [{ path, name: 'image.png' }] },
+  })));
+  assert.equal(document.querySelectorAll('img[alt="image.png"]').length, 2);
+  const draftImage = document.querySelector('.cp-draft-attachments .cp-image-thumb');
+  await act(async () => draftImage.click());
+  assert.ok(document.querySelector('.cp-image-dialog img'));
+  await click('关闭');
+  assert.equal(document.activeElement, draftImage);
+  await click('移除 image.png');
+  assert.equal(document.querySelectorAll('img[alt="image.png"]').length, 1);
+  await click('预览 image.png');
+  const dialog = document.querySelector('.cp-image-dialog[role="dialog"]');
+  assert.ok(dialog?.querySelector('img[alt="image.png"]'));
+  assert.equal(new URL(dialog.querySelector('img').src).searchParams.get('href'), path);
+  assert.equal(new URL(dialog.querySelector('a[download]').href).searchParams.get('download'), '1');
+  assert.deepEqual(requests, []);
+  assert.equal(document.querySelector('.cp-file-preview'), null);
+  await act(async () => document.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true })));
+  assert.equal(document.querySelector('.cp-image-dialog'), null);
+  assert.equal(document.activeElement, document.querySelector('.cp-image-thumb'));
+});
+
 test('external preview updates while running without exposing composer or a takeover action', async t => {
   const root = dom(t); let revision = 0;
   const api = { ...client,
@@ -334,7 +416,7 @@ test('unverified history and broken observation keep messages without a false in
 test('file links open a scoped resizable preview, preserve chat and restore focus on close', async t => {
   const root = dom(t); const requests = [];
   const api = { ...client,
-    turns: async () => ({ turns: [{ id: 't', status: 'completed', items: [{ id: 'a', type: 'agentMessage', text: '[代码](src/app.js#L12-L13)\n\n[说明](docs/readme.md)\n\n[网站](https://example.com)' }] }] }),
+    turns: async () => ({ turns: [{ id: 't', status: 'completed', items: [{ id: 'a', type: 'agentMessage', text: '[代码](src/app.js#L12-L13)\n\n[图片](docs/preview.png)\n\n[说明](docs/readme.md)\n\n[网站](https://example.com)' }] }] }),
     fileUrl: params => `/mock-files?${new URLSearchParams(params)}`,
     filePreview: async params => { requests.push(params); return { kind: 'text', name: 'app.js', path: '/example/project/src/app.js', text: 'line eleven\nline twelve\nline thirteen', startLine: 11, line: 12, endLine: 13 }; },
   };
@@ -351,6 +433,14 @@ test('file links open a scoped resizable preview, preserve chat and restore focu
   assert.equal(document.querySelector('.cp-file-preview').style.width, '444px');
   await click('关闭文件预览');
   assert.equal(document.querySelector('.cp-file-preview'), null); assert.equal(document.activeElement, anchor);
+  const image = [...document.querySelectorAll('a')].find(a => a.textContent === '图片');
+  await act(async () => image.click());
+  assert.ok(document.querySelector('.cp-image-dialog img[alt="preview.png"]'));
+  assert.equal(document.querySelector('.cp-file-preview'), null);
+  assert.equal(requests.length, 1);
+  await act(async () => document.querySelector('.cp-dialog-shade').dispatchEvent(new window.MouseEvent('mousedown', { bubbles: true })));
+  assert.equal(document.querySelector('.cp-image-dialog'), null);
+  assert.equal(document.activeElement, image);
   assert.equal([...document.querySelectorAll('a')].find(a => a.textContent === '网站').target, '_blank');
 });
 
@@ -365,11 +455,19 @@ test('file drawer cancels old loads, scopes nested Markdown links and closes wit
   const open = async text => act(async () => [...document.querySelectorAll('.cp-message-agent a')].find(a => a.textContent === text).click());
   await open('旧文件'); await open('说明');
   assert.equal(pending[0].signal.aborted, true);
-  await act(async () => pending[1].resolve({ kind: 'markdown', name: 'readme.md', path: '/example/project/docs/readme.md', text: '# 文档\n\n[嵌套文件](../app.js)', startLine: 1 }));
+  await act(async () => pending[1].resolve({ kind: 'markdown', name: 'readme.md', path: '/example/project/docs/readme.md', text: '# 文档\n\n![插图](figure.png)\n\n[嵌套文件](../app.js)', startLine: 1 }));
   await act(async () => pending[0].resolve({ kind: 'text', name: 'old.txt', path: '/example/project/old.txt', text: 'Outdated response', startLine: 1 }));
   assert.equal(document.querySelector('.cp-file-preview').getAttribute('aria-modal'), 'true');
   assert.equal(document.querySelector('.cp-file-header strong').textContent, 'readme.md');
   assert.equal(document.body.textContent.includes('Outdated response'), false);
+  const image = document.querySelector('.cp-file-markdown img');
+  await act(async () => image.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true })));
+  const enlarged = document.querySelector('.cp-image-dialog img');
+  assert.equal(new URL(enlarged.src).searchParams.get('baseDirectory'), '/example/project/docs');
+  await act(async () => document.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true })));
+  assert.equal(document.querySelector('.cp-image-dialog'), null);
+  assert.equal(document.activeElement, image);
+  assert.ok(document.querySelector('.cp-file-preview'));
   await act(async () => document.querySelector('.cp-file-markdown a').click());
   assert.equal(pending[2].params.baseDirectory, '/example/project/docs');
   await act(async () => document.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true })));
@@ -457,22 +555,33 @@ test('turn and item event replay cannot grant control of an external thread', as
   assert.equal(current.live.foreign.deltas.i, 'Observed');
 });
 
-test('historical reasoning leaves no rows or gaps between tool groups and messages', async t => {
+test('operations use Codex summary headings and structured outcome labels', async t => {
   const root = dom(t);
   await act(async () => root.render(h(TurnBlock, { turn: { status: 'completed', items: [
     { id: 'empty', type: 'reasoning', summary: [], content: [] },
     { id: 'blank', type: 'reasoning', summary: [null, '  ', { text: '' }], content: [] },
-    { id: 'command-1', type: 'commandExecution', command: 'first command' },
+    { id: 'command-1', type: 'commandExecution', command: 'first command', status: 'completed' },
     { id: 'summary', type: 'reasoning', summary: ['**First section**', { text: 'Second section' }], content: ['raw text'] },
     { id: 'raw', type: 'reasoning', summary: [], content: ['Available raw content'] },
-    { id: 'command-2', type: 'commandExecution', command: 'second command' },
+    { id: 'command-2', type: 'commandExecution', command: 'cat /work/report.py', status: 'completed',
+      commandActions: [{ type: 'read', name: 'report.py', path: '/work/report.py' }] },
+    { id: 'files', type: 'fileChange', status: 'completed', changes: [{ path: '/work/new.py', kind: { type: 'add' } }] },
+    { id: 'failed', type: 'commandExecution', command: 'try again', status: 'failed',
+      commandActions: [{ type: 'read', name: 'input.txt' }, { type: 'unknown' }] },
+    { id: 'delegation', type: 'collabAgentToolCall', status: 'interrupted' },
+    { id: 'orphan', type: 'reasoning', summary: ['No subsequent tools'] },
     { id: 'reply', type: 'agentMessage', text: 'Final answer' },
   ] } })));
   assert.equal(document.querySelector('.cp-reasoning'), null);
-  assert.equal(document.querySelectorAll('.cp-execution-group').length, 1);
-  assert.match(document.querySelector('.cp-execution-group > summary').textContent, /执行了 2 项操作/);
+  const groups = [...document.querySelectorAll('.cp-execution-group')];
+  assert.equal(groups.length, 2);
+  assert.match(groups[0].querySelector('summary').textContent, /执行了 1 项操作/);
+  assert.equal(groups[1].querySelector('summary').textContent, 'First section');
+  assert.deepEqual([...document.querySelectorAll('.cp-operation-label')].map(node => node.textContent),
+    ['已运行命令', '已读取 report.py', '已创建 new.py', '运行命令失败', '委派任务已中断']);
+  assert.equal(groups[1].querySelector('pre').textContent, 'cat /work/report.py');
   assert.equal(document.querySelector('.cp-message-agent').textContent, 'Final answer');
-  assert.equal(document.body.textContent.includes('First section'), false);
+  assert.equal(document.body.textContent.includes('No subsequent tools'), false);
   assert.equal(document.body.textContent.includes('Available raw content'), false);
 });
 

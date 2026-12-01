@@ -3,16 +3,19 @@ const h = React.createElement;
 import { TURN_STATUS } from '../constants.js';
 import { Markdown } from './markdown.js';
 import { Icon } from './icon.js';
-import { lowerBound, mergeLiveItems, basename, formatTime } from '../helpers.js';
-import { reasoningView } from '../reasoning.js';
+import { basename, lowerBound, mergeLiveItems, formatTime } from '../helpers.js';
+import { reasoningHeading, reasoningView } from '../reasoning.js';
+import { ImageAttachment } from './image-attachment.js';
+
+const isImage = part => part?.type === 'localImage' || part?.type === 'image';
 
 function turnItemText(item) {
   switch (item?.type) {
     case 'userMessage':
       return (item.content ?? [])
+        .filter(part => !isImage(part))
         .map((part) => {
           if (part?.type === 'text') return part.text ?? '';
-          if (part?.type === 'localImage') return `[图片 ${basename(part.path ?? '')}]`;
           return `[${part?.type ?? '附件'}]`;
         })
         .join('\n');
@@ -33,34 +36,55 @@ function turnItemText(item) {
   }
 }
 
-function itemKind(item) {
-  switch (item?.type) {
-    case 'userMessage':
-      return { className: 'cp-item-user', label: '你' };
-    case 'agentMessage':
-      return { className: 'cp-item-agent', label: 'Codex' };
-    case 'reasoning':
-      return { className: 'cp-item-reason', label: '思考摘要' };
-    case 'commandExecution':
-      return { className: 'cp-item-tool', label: '命令' };
-    case 'fileChange':
-      return { className: 'cp-item-tool', label: '文件变更' };
-    case 'mcpToolCall':
-      return { className: 'cp-item-tool', label: '工具调用' };
-    case 'plan':
-      return { className: 'cp-item-tool', label: '计划' };
-    default:
-      return { className: 'cp-item-tool', label: item?.type ?? '条目' };
+const commandLabels = new Map([
+  ['read', ['读取', 'file']], ['listFiles', ['列出文件', 'folder']],
+  ['search', ['搜索', 'search']],
+]);
+const changeLabels = new Map([['add', '创建'], ['delete', '删除'], ['update', '修改']]);
+const statusLabel = new Map([
+  ['inProgress', verb => `正在${verb}`],
+  ['completed', verb => `已${verb}`],
+  ['failed', verb => `${verb}失败`],
+  ['declined', verb => `已拒绝${verb}`],
+  ['interrupted', verb => `${verb}已中断`],
+]);
+
+function operationRows(item) {
+  if (item.type === 'commandExecution') {
+    const parsed = item.commandActions ?? [];
+    const actions = parsed.length === 1 || parsed.length > 1 && item.status === 'completed' ? parsed : [{}];
+    return actions.map(action => {
+      const [verb, icon] = commandLabels.get(action.type) ?? ['运行命令', 'command'];
+      const subject = action.type === 'search' ? action.query : action.name || (action.path && basename(action.path));
+      return { verb, icon, subject, path: action.path };
+    });
   }
+  if (item.type === 'fileChange') {
+    const changes = item.changes?.length ? item.changes : [{}];
+    return changes.map(change => {
+      const destination = change.kind?.move_path;
+      return { verb: destination ? '移动' : changeLabels.get(change.kind?.type) ?? '变更文件',
+        icon: 'edit', subject: change.path && basename(change.path),
+        path: destination ? `${change.path} → ${destination}` : change.path };
+    });
+  }
+  const label = { mcpToolCall: '调用工具', dynamicToolCall: '调用工具', collabAgentToolCall: '委派任务', plan: '计划', webSearch: '搜索网页' }[item.type];
+  return [{ verb: label ?? item.type ?? '操作', icon: 'command', subject: item.type === 'mcpToolCall' ? item.tool : undefined }];
 }
 
-function ExecutionGroup({ items }) {
+function ExecutionGroup({ items, heading }) {
+  const running = items.some(item => item.status === 'inProgress');
   return h('details', { className: 'cp-execution-group' },
-    h('summary', null, h(Icon, { name: 'command', size: 15 }), `执行了 ${items.length} 项操作`, h(Icon, { name: 'chevron', size: 12 })),
+    h('summary', null, h(Icon, { name: 'command', size: 15 }),
+      h('span', { className: 'cp-execution-label' }, heading || `${running ? '正在执行' : '执行了'} ${items.length} 项操作`),
+      h(Icon, { name: 'chevron', size: 12 })),
     items.map((item, index) => h('details', { className: 'cp-tool-detail', key: item.id ?? index },
-      h('summary', null, h(Icon, { name: item.type === 'fileChange' ? 'folder' : 'command', size: 14 }),
-        h('span', null, item.type === 'commandExecution' ? item.command || '运行命令' : itemKind(item).label),
-        item.status ? h('span', { className: 'cp-tool-status' }, item.status) : null),
+      h('summary', null, h('span', { className: 'cp-operation-list' },
+        operationRows(item).map(({ verb, icon, subject, path }, actionIndex) =>
+          h('span', { key: actionIndex, className: 'cp-operation-item' }, h(Icon, { name: icon, size: 14 }),
+            h('span', { className: 'cp-operation-label', title: path ?? subject },
+              statusLabel.get(item.status)?.(verb) ?? verb, subject ? ` ${subject}` : '',
+              item.status && !statusLabel.has(item.status) ? ` · ${item.status}` : ''))))),
       h('pre', null, turnItemText(item)))));
 }
 
@@ -69,18 +93,30 @@ export function TurnBlock({ turn, live, plan }) {
   const activeReasoning = live && turn?.status === 'inProgress'
     ? items.findLast(item => item.type === 'reasoning' && item.reasoningActive === true)
     : null;
-  const blocks = []; let tools = [];
-  const flush = () => { if (tools.length) { blocks.push(h(ExecutionGroup, { key: `tools-${blocks.length}`, items: tools })); tools = []; } };
+  const blocks = []; let tools = [], heading;
+  const flush = () => {
+    if (tools.length) blocks.push(h(ExecutionGroup, { key: `tools-${blocks.length}`, items: tools, heading }));
+    tools = [];
+    heading = undefined;
+  };
   for (const [index, item] of items.entries()) {
-    // Reasoning is transient UI; finished and historical entries leave no row.
-    if (item.type === 'reasoning' && (item !== activeReasoning || !reasoningView(item))) continue;
+    if (item.type === 'reasoning' && item !== activeReasoning) {
+      const label = reasoningHeading(item.summary);
+      if (label) { flush(); heading = label; }
+      continue;
+    }
+    if (item === activeReasoning && !reasoningView(item)) continue;
     if (!['userMessage', 'agentMessage', 'reasoning'].includes(item.type)) { tools.push(item); continue; }
     flush();
     const text = turnItemText(item);
     if (item.type === 'reasoning') {
-      blocks.push(h('details', { className: 'cp-reasoning', open: true, key: item.id ?? index }, h('summary', null, reasoningView(item).label, h(Icon, { name: 'chevron', size: 12 })), h(Markdown, { text })));
+      blocks.push(h('details', { className: 'cp-reasoning', open: true, key: item.id ?? index },
+        h('summary', null, reasoningHeading(item.summary) || reasoningView(item).label, h(Icon, { name: 'chevron', size: 12 })), h(Markdown, { text })));
     } else {
-      blocks.push(h('article', { key: item.id ?? index, className: `cp-message ${item.type === 'userMessage' ? 'cp-message-user' : 'cp-message-agent'}`, 'aria-label': item.type === 'userMessage' ? '用户消息' : 'Codex 回复' }, h(Markdown, { text })));
+      const images = item.type === 'userMessage' ? item.content?.filter(isImage) : null;
+      blocks.push(h('article', { key: item.id ?? index, className: `cp-message ${item.type === 'userMessage' ? 'cp-message-user' : 'cp-message-agent'}`, 'aria-label': item.type === 'userMessage' ? '用户消息' : 'Codex 回复' },
+        images?.length ? h('div', { className: 'cp-attachments' }, images.map((image, index) => h(ImageAttachment, { key: index, path: image.path, url: image.url }))) : null,
+        text ? h(Markdown, { text }) : null));
     }
   }
   flush();
@@ -112,7 +148,7 @@ function MeasuredTurn({ row, top, heightsRef, onHeightChange }) {
   return h('div', { className: 'cp-turn-slot', ref: element, style: { top } }, h(TurnBlock, { turn: row.turn, live: row.live, plan: row.plan }));
 }
 
-export function TurnList({ turns, liveTurn, livePlan, threadId, hasOlder, loadingOlder, onLoadOlder }) {
+export function TurnList({ turns, liveTurn, livePlan, threadId, hasOlder, loadingOlder, onLoadOlder, onLatestVisible }) {
   const containerRef = useRef(null);
   const heightsRef = useRef(new Map());
   const anchorRef = useRef(null);
@@ -122,6 +158,7 @@ export function TurnList({ turns, liveTurn, livePlan, threadId, hasOlder, loadin
   const [scrollTop, setScrollTop] = useState(0);
   const [viewport, setViewport] = useState(600);
   const [away, setAway] = useState(false);
+  useEffect(() => { onLatestVisible?.(!away); }, [onLatestVisible, away]);
   const onHeightChange = useCallback(() => setHeightsVersion(value => value + 1), []);
 
   useEffect(() => {

@@ -2,12 +2,11 @@ import { open, realpath } from 'node:fs/promises';
 import { constants } from 'node:fs';
 import { Readable } from 'node:stream';
 import { basename, extname, resolve, relative, isAbsolute, join } from 'node:path';
-import { parseFileLink } from '../shared/file-links.js';
+import { IMAGE_MIME_TYPES, parseFileLink } from '../shared/file-links.js';
 import { badRequest } from './helpers.js';
 
 const TEXT_LIMIT = 256 * 1024;
 const SCAN_LIMIT = 16 * 1024 * 1024;
-const IMAGES = { '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.gif': 'image/gif', '.webp': 'image/webp', '.avif': 'image/avif', '.bmp': 'image/bmp' };
 const inside = (root, file) => { const part = relative(root, file); return !part || !part.startsWith(`..${process.platform === 'win32' ? '\\' : '/'}`) && part !== '..' && !isAbsolute(part); };
 
 export function createFiles(runtime, stateDir, config = {}) {
@@ -27,7 +26,7 @@ export function createFiles(runtime, stateDir, config = {}) {
       const extension = extname(path).toLowerCase();
       let kind = 'binary', mime = 'application/octet-stream';
       if (extension === '.pdf' && prefix.subarray(0, 5).toString() === '%PDF-') { kind = 'pdf'; mime = 'application/pdf'; }
-      else if (IMAGES[extension]) { kind = 'image'; mime = IMAGES[extension]; }
+      else if (IMAGE_MIME_TYPES[extension]) { kind = 'image'; mime = IMAGE_MIME_TYPES[extension]; }
       else if (!['.svg', '.docx', '.xlsx', '.pptx', '.zip', '.gz'].includes(extension) && !prefix.includes(0)) {
         try { new TextDecoder('utf-8', { fatal: true }).decode(prefix, { stream: true }); kind = extension === '.md' || extension === '.markdown' ? 'markdown' : 'text'; mime = 'text/plain; charset=utf-8'; } catch { /* Binary or non-UTF-8: download only. */ }
       }

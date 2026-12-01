@@ -51,7 +51,7 @@ export function Panel({ client, sharedEvents }) {
 
   const connected = health?.status === 'connected';
   const status = statusLine(health?.status, health?.detail);
-  const { items, cursor, navigation, loading, updating, stale, loadingMore, error: listError, knownCwds, knownSources, refreshList, loadMore } = useSessionList({ client, connected, query: debouncedQuery, cwd, archived, setPresence });
+  const { items, cursor, navigation, loading, updating, stale, loadingMore, error: listError, knownCwds, knownSources, refreshList, loadMore, updateReadState } = useSessionList({ client, connected, query: debouncedQuery, cwd, archived, setPresence });
 
   const pushNotice = useCallback((text) => {
     setNotices((previous) => [...previous.slice(-4), text]);
@@ -62,7 +62,7 @@ export function Panel({ client, sharedEvents }) {
   }, []);
 
   const streaming = useEvents({
-    client, sharedEvents, connected, pushNotice, setLiveByThread, setPresence, setApprovals, setLocalActivity, onTurnsCompleted: refreshList,
+    client, sharedEvents, connected, pushNotice, setLiveByThread, setPresence, setApprovals, setLocalActivity, onTurnsCompleted: refreshList, onReadState: updateReadState,
     onHealth: value => { setHealth(value); setHealthError(''); },
     onExternalActivity: (id, running) => setExternalActivity(previous =>
       id ? { ...previous, [id]: running } : {}),
@@ -200,7 +200,7 @@ export function Panel({ client, sharedEvents }) {
             h('button', { onClick: () => void client.restart().then(setHealth).catch(error => pushNotice(error.message)), disabled: busy }, '重新连接'),
             h('button', { className: 'danger', onClick: releaseRuntime, disabled: busy }, '释放运行时'))))),
       h(Conversation, {
-        key: selectedId || 'empty', client, threadId: selectedId, connected, streaming, sharedEvents, onObservation: observeThread, globalBusy: busy,
+        key: selectedId || 'empty', client, threadId: selectedId, connected, streaming, sharedEvents, onObservation: observeThread, onReadState: updateReadState, globalBusy: busy,
         occupied: Boolean(occupied[selectedId]), runtime: selectedId ? runtimeFor(selectedId) : null, live,
         approvals: approvals.filter(request => request.threadId === selectedId), models, notices,
         onToggleSidebar: () => setSidebarOpen(value => !value), onNewThread: () => openNew(),

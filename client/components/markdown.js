@@ -2,21 +2,39 @@ import React, { useContext, useMemo } from 'react';
 import ReactMarkdown, { defaultUrlTransform } from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import { FileContext } from '../file-context.js';
-import { parseFileLink } from '../../shared/file-links.js';
+import { IMAGE_MIME_TYPES, parseFileLink } from '../../shared/file-links.js';
+import { basename } from '../helpers.js';
 const h = React.createElement;
 export function Markdown({ text }) {
   const files = useContext(FileContext);
   const components = useMemo(() => ({
       a: props => {
         const local = files.openFile && parseFileLink(props.href);
-        return h('a', { href: local && files.fileUrl ? files.fileUrl({ href: props.href, baseDirectory: files.baseDirectory }) : props.href, target: local ? undefined : '_blank', rel: 'noreferrer noopener', onClick: local ? event => { event.preventDefault(); files.openFile({ href: props.href, baseDirectory: files.baseDirectory }, event.currentTarget); } : undefined }, props.children);
+        const target = { href: props.href, baseDirectory: files.baseDirectory };
+        const href = local && files.fileUrl ? files.fileUrl(target) : props.href;
+        const name = local ? basename(local.path) : '';
+        const image = files.openImage && files.fileUrl && Object.hasOwn(IMAGE_MIME_TYPES, name.slice(name.lastIndexOf('.')).toLowerCase());
+        return h('a', { href, target: local ? undefined : '_blank', rel: 'noreferrer noopener', onClick: local ? event => {
+          event.preventDefault();
+          if (image) files.openImage({ src: href, label: name, download: files.fileUrl({ ...target, download: '1' }) }, event.currentTarget);
+          else files.openFile(target, event.currentTarget);
+        } : undefined }, props.children);
       },
       img: props => {
         const local = parseFileLink(props.src);
-        const src = local && files.fileUrl ? files.fileUrl({ href: props.src, baseDirectory: files.baseDirectory }) : local ? undefined : props.src;
-        return h('img', { src, alt: props.alt || '', loading: 'lazy', onClick: local && files.openFile ? event => files.openFile({ href: props.src, baseDirectory: files.baseDirectory }, event.currentTarget) : undefined });
+        const target = { href: props.src, baseDirectory: files.baseDirectory };
+        const src = local ? files.fileUrl?.(target) : props.src;
+        const label = props.alt || (local && basename(local.path)) || '图片';
+        const preview = src && files.openImage ? event => {
+          event.preventDefault();
+          event.stopPropagation();
+          files.openImage({ src, label, download: local ? files.fileUrl({ ...target, download: '1' }) : undefined }, event.currentTarget);
+        } : undefined;
+        return h('img', { src, alt: props.alt || '', loading: 'lazy', referrerPolicy: 'no-referrer',
+          ...(preview && { role: 'button', tabIndex: 0, 'aria-label': `预览 ${label}`, onClick: preview,
+            onKeyDown: event => { if (event.key === 'Enter' || event.key === ' ') preview(event); } }) });
       },
-    }), [files.openFile, files.fileUrl, files.baseDirectory]);
+    }), [files.openFile, files.openImage, files.fileUrl, files.baseDirectory]);
   return h('div', { className: 'cp-markdown' }, h(ReactMarkdown, {
     remarkPlugins: [remarkGfm], skipHtml: true, components,
     urlTransform: url => files.openFile && parseFileLink(url) ? url : defaultUrlTransform(url),

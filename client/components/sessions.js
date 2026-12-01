@@ -1,19 +1,29 @@
 import React, { useState, useEffect, useRef, useMemo } from 'react';
 const h = React.createElement;
-import { sourceLabel, formatTime, lowerBound, basename } from '../helpers.js';
+import { sourceLabel, formatTime, lowerBound } from '../helpers.js';
 import { Icon } from './icon.js';
 
 const GROUP_HEIGHT = 36;
 const SECTION_HEIGHT = 28;
 const THREAD_HEIGHT = 32;
 
+function RunningIndicator({ label = '进行中' }) {
+  return h('span', { className: 'cp-spinner', role: 'status', 'aria-label': label, title: '进行中' });
+}
+
+function UnreadIndicator({ label = '待阅读' }) {
+  return h('span', { className: 'cp-unread-dot', role: 'status', 'aria-label': label, title: label });
+}
+
 export function ThreadRow({ thread, selected, running, occupied, onSelect, standalone }) {
+  const unread = !running && Boolean(thread.readState?.firstUnread);
   return h('button', {
     type: 'button', className: `cp-thread${standalone ? ' cp-thread-standalone' : ''}${selected ? ' selected' : ''}`, onClick: () => onSelect(thread.id),
     'aria-current': selected ? 'page' : undefined,
-    title: `${thread.title}\n${thread.cwd} · ${sourceLabel(thread.sourceKind)} · ${formatTime(thread.updatedAt)}${occupied ? ' · 可能被其他客户端使用' : ''}`,
+    title: `${thread.title}\n${thread.cwd} · ${sourceLabel(thread.sourceKind)} · ${formatTime(thread.updatedAt)}${unread ? ' · 待阅读' : ''}${occupied ? ' · 可能被其他客户端使用' : ''}`,
   }, h('span', { className: 'cp-thread-title' }, thread.title),
-    running ? h('span', { className: 'cp-spinner', role: 'status', 'aria-label': '运行中', title: '进行中' }) : occupied ? h('span', { className: 'cp-occupied-dot', title: '可能被其他客户端使用' }) : null);
+    running ? h(RunningIndicator, { label: '运行中' }) : unread ? h(UnreadIndicator)
+      : occupied ? h('span', { className: 'cp-occupied-dot', title: '可能被其他客户端使用' }) : null);
 }
 
 export function SessionRows({ rows, selectedId, runningOf, occupiedOf, onSelect, onNewInProject, canCreate, hasMore, loadingMore, onLoadMore, resetKey }) {
@@ -109,7 +119,10 @@ export function SessionRows({ rows, selectedId, runningOf, occupiedOf, onSelect,
             : row.kind === 'group'
             ? h('div', { className: 'cp-group-row' },
                 h('button', { type: 'button', className: 'cp-group', title: row.roots?.join('\n') || row.label, 'aria-expanded': !(folded[row.cwd] ?? row.defaultCollapsed), onClick: () => setFolded(previous => ({ ...previous, [row.cwd]: !(previous[row.cwd] ?? row.defaultCollapsed) })) },
-                  h(Icon, { name: 'folder', size: 16 }), h('span', { className: 'cp-group-name' }, row.label), h(Icon, { name: 'chevron', size: 12, className: (folded[row.cwd] ?? row.defaultCollapsed) ? '' : 'cp-rotated' })),
+                  h(Icon, { name: 'folder', size: 16 }), h('span', { className: 'cp-group-name' }, row.label),
+                  (folded[row.cwd] ?? row.defaultCollapsed) ? h(React.Fragment, null,
+                    row.running ? h(RunningIndicator) : null, row.unread ? h(UnreadIndicator, { label: '有待阅读的聊天' }) : null) : null,
+                  h(Icon, { name: 'chevron', size: 12, className: (folded[row.cwd] ?? row.defaultCollapsed) ? '' : 'cp-rotated' })),
                 row.nativeId ? h('button', { type: 'button', className: 'cp-icon-btn cp-project-create', disabled: !canCreate,
                   title: `在 ${row.label} 中新建聊天`, 'aria-label': `在 ${row.label} 中新建聊天`, onClick: () => {
                     setFolded(previous => ({ ...previous, [row.cwd]: false }));

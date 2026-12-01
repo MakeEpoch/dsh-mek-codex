@@ -11,6 +11,11 @@ export function reasoningView(item) {
   return content.trim() ? { label: '思考过程', text: content } : null;
 }
 
+export function reasoningHeading(summary) {
+  const firstLine = reasoningText(summary).trim().split('\n', 1)[0];
+  return firstLine.replace(/^#{1,6}\s+/, '').replace(/^\*\*(.+)\*\*$/, '$1').trim();
+}
+
 export function appendReasoningDelta(previous, params, field) {
   const parts = [...(previous?.[field] ?? [])];
   const index = field === 'summary' ? params.summaryIndex : params.contentIndex;

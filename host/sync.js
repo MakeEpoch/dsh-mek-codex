@@ -9,14 +9,14 @@ export function createThreadSync(runtime, hub, observer, localActivity) {
 
   async function load(threadId, limit, key) {
     let reader = runtime;
-    let { thread } = await runtime.request('thread/read', { threadId, includeTurns: false });
+    let { thread, readState } = await runtime.request('thread/read', { threadId, includeTurns: false });
     if (!thread) throw badRequest('线程不存在');
     let source = runtime.isOwned(threadId) ? 'panel' : 'history';
     if (source === 'history' && observer) {
       try {
         const shared = await observer.request('thread/read', { threadId, includeTurns: false });
         if (['active', 'idle', 'systemError'].includes(shared.thread?.status?.type)) {
-          thread = shared.thread; reader = observer; source = 'shared';
+          thread = shared.thread; readState = shared.readState ?? readState; reader = observer; source = 'shared';
         }
       } catch { /* Keep the history projection; it is not a runtime verdict. */ }
     }
@@ -54,7 +54,7 @@ export function createThreadSync(runtime, hub, observer, localActivity) {
       ? { ...turn, recordedStatus: turn.status, status: matchingTurn ? 'inProgress' : 'unknown', statusAuthoritative: false }
       : { ...turn, statusAuthoritative: verified || turn.status !== 'interrupted' });
     const revision = createHash('sha256').update(JSON.stringify({ turns, state: observation.state, source: observation.source, activeFlags: observation.activeFlags })).digest('hex');
-    const result = { thread: mapThread(thread), turns, observation, revision, stamp, history: source === 'history', page, path: thread.path };
+    const result = { thread: { ...mapThread(thread), readState: readState ?? null }, turns, observation, revision, stamp, history: source === 'history', page, path: thread.path };
     snapshots.delete(key); snapshots.set(key, result);
     while (snapshots.size > 8) snapshots.delete(snapshots.keys().next().value);
     return result;

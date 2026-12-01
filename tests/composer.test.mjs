@@ -47,16 +47,48 @@ test('unsupported reviewers, pending approval and rejected changes never update 
   assert.equal(runtime.owns.get('t1').approvalsReviewer, 'user');
   assert.equal(store.get('t1').approvalsReviewer, undefined);
 });
-test('resume reads actual top-level settings, preserves a chosen reviewer and defaults new chats to user', async t => {
+test('new and unconfigured chats inherit Codex settings and recorded overrides survive resume', async t => {
   const { runtime, handlers, store, requests } = host(t);
   store.set('t1', { approvalsReviewer: 'auto_review' });
-  runtime.request = async (method, params) => { requests.push({ method, params }); return { thread: { id: 't1' }, model: 'actual-model', reasoningEffort: 'high', approvalsReviewer: params.approvalsReviewer }; };
+  runtime.request = async (method, params) => {
+    requests.push({ method, params });
+    return { thread: { id: params.threadId ?? 'new', cwd: '/example' }, model: 'actual-model', reasoningEffort: 'high',
+      approvalPolicy: 'on-request', approvalsReviewer: params.approvalsReviewer ?? 'guardian_subagent' };
+  };
   const resumed = await handlers.resume({ threadId: 't1' });
   assert.equal(resumed.settings.model, 'actual-model');
   assert.equal(resumed.settings.effort, 'high');
   assert.equal(resumed.presence.approvalsReviewer, 'auto_review');
-  await handlers.start({ cwd: '/example' });
-  assert.equal(requests.at(-1).params.approvalsReviewer, 'user');
+  const created = await handlers.start({ cwd: '/example' });
+  assert.deepEqual(requests.at(-1).params, { cwd: '/example', ephemeral: false });
+  assert.equal(created.presence.approvalsReviewer, 'guardian_subagent');
+  assert.equal(created.presence.approvalsReviewerOverride, null);
+  assert.equal(created.settings.approvalPolicy, 'on-request');
+  assert.equal(store.get('new').approvalsReviewer, undefined);
+  const unconfigured = await handlers.resume({ threadId: 'other' });
+  assert.deepEqual(requests.at(-1).params, { threadId: 'other' });
+  assert.equal(unconfigured.presence.approvalsReviewer, 'guardian_subagent');
+  assert.equal(store.get('other').approvalsReviewer, undefined);
+});
+
+test('following Codex clears a legacy override using the effective project config', async t => {
+  const { runtime, handlers, store, requests } = host(t);
+  store.set('t1', { approvalsReviewer: 'user' });
+  runtime.owns.get('t1').cwd = '/project';
+  runtime.request = async (method, params) => {
+    requests.push({ method, params });
+    if (method === 'config/read') return { config: { approvals_reviewer: 'auto_review', approval_policy: 'on-request' } };
+    return { thread: { id: 't1', cwd: '/project' }, approvalsReviewer: 'auto_review' };
+  };
+  const result = await handlers.settings({ threadId: 't1', approvalsReviewer: 'default' });
+  assert.deepEqual(requests, [
+    { method: 'config/read', params: { cwd: '/project' } },
+    { method: 'thread/settings/update', params: { threadId: 't1', approvalsReviewer: 'auto_review' } },
+  ]);
+  assert.equal(result.presence.approvalsReviewerOverride, null);
+  assert.equal(store.get('t1').approvalsReviewer, null);
+  await handlers.resume({ threadId: 't1' });
+  assert.deepEqual(requests.at(-1).params, { threadId: 't1' });
 });
 
 async function dom(t) {

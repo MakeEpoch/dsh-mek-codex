@@ -31,6 +31,9 @@ export function createClient(connection) {
     read(params, signal) {
       return this.call('read', params, signal);
     },
+    markRead(params) {
+      return this.call('read.mark', params);
+    },
     filePreview(params, signal) { return this.call('file.preview', params, signal); },
     fileUrl(params) {
       const query = new URLSearchParams(Object.entries(params).filter(([, value]) => value !== undefined && value !== null));

@@ -140,7 +140,7 @@ export function createNavigation(runtime, config = {}) {
       value, classify,
       // The recent page can omit older pins and section members. Fetch them independently
       // and retain the server's section order without moving the recent-page cursor.
-      sidebarThreads: () => sidebarThreads ??= loadSidebarThreads(nativeSections, desktop, classify),
+      sidebarThreads: () => sidebarThreads ??= loadSidebarThreads(nativeSections, desktop, classify).finally(() => { sidebarThreads = undefined; }),
     };
   }
 
@@ -164,7 +164,7 @@ export function createNavigation(runtime, config = {}) {
       return (Array.isArray(result?.data) ? result.data : []).filter(thread => thread?.id && (section
         ? thread.section?.id === section.id
         : params.includedThreadIds.includes(thread.id)))
-        .map((thread, index) => ({ thread, sectionPosition: section ? index : null }));
+        .map((thread, index) => ({ thread, sectionPosition: section ? index : null, readState: result.readStates?.[thread.id] }));
     }));
     return results.flatMap(result => result.status === 'fulfilled' ? result.value : []);
   }

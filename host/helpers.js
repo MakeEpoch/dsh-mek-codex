@@ -10,6 +10,13 @@ export function clampLimit(value, max) {
   return Math.max(1, Math.min(Math.floor(n), max));
 }
 
+export function messageInput(text, images) {
+  const input = [];
+  if (text.trim()) input.push({ type: 'text', text, text_elements: [] });
+  for (const path of Array.isArray(images) ? images : []) input.push({ type: 'localImage', path: String(path) });
+  return input;
+}
+
 export function normalizeSource(source) {
   if (typeof source === 'string') return source;
   if (source && typeof source === 'object') {

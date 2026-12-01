@@ -4,9 +4,9 @@ import { decisionLabel } from '../helpers.js';
 import { appendReasoningDelta } from '../reasoning.js';
 import { followSharedEvents } from '../event-stream.js';
 
-export function useEvents({ client, sharedEvents, connected, pushNotice, setLiveByThread, setPresence, setApprovals, onTurnsCompleted, onHealth, onExternalActivity, setLocalActivity }) {
+export function useEvents({ client, sharedEvents, connected, pushNotice, setLiveByThread, setPresence, setApprovals, onTurnsCompleted, onHealth, onExternalActivity, setLocalActivity, onReadState }) {
   const callbacks = useRef(null);
-  callbacks.current = { onTurnsCompleted, onHealth, onExternalActivity };
+  callbacks.current = { onTurnsCompleted, onHealth, onExternalActivity, onReadState };
   const cursor = useRef({ since: 0 });
   const localActivity = useRef({});
   const [source, setSource] = useState(null);
@@ -143,6 +143,7 @@ export function useEvents({ client, sharedEvents, connected, pushNotice, setLive
 
   const applyBatch = useCallback((result, subscribedAt, streaming) => {
     let localTurnFinished = false;
+    const recovering = Boolean(cursor.current.streamId);
     if (result.reset || result.lastSeq < cursor.current.since) {
       setLiveByThread({});
       callbacks.current.onExternalActivity?.(null);
@@ -151,7 +152,13 @@ export function useEvents({ client, sharedEvents, connected, pushNotice, setLive
     }
     const events = (result.events ?? []).filter(event => event.seq === undefined || event.seq > cursor.current.since);
     cursor.current = { since: result.lastSeq ?? cursor.current.since, streamId: result.streamId ?? cursor.current.streamId };
-    for (const event of events) applyEvent(event);
+    for (const event of events) {
+      if (event.method === 'thread/readState/changed') {
+        if ((recovering && !result.reset || event.at >= subscribedAt) && event.params?.readState?.revision) {
+          callbacks.current.onReadState?.(event.params.threadId, event.params.readState);
+        }
+      } else applyEvent(event);
+    }
     if (result.pendingApprovals) setApprovals(result.pendingApprovals);
     if (result.localActivity) {
       localTurnFinished = Object.keys(localActivity.current).some(id => !Object.hasOwn(result.localActivity, id));
@@ -163,7 +170,8 @@ export function useEvents({ client, sharedEvents, connected, pushNotice, setLive
       if (result.health.status !== 'connected') setLiveByThread({});
       callbacks.current.onHealth?.(result.health);
     }
-    if (localTurnFinished || events.some(event => event.method === 'turn/completed' && event.at >= subscribedAt)) {
+    if (localTurnFinished || recovering && result.reset || events.some(event => event.at >= subscribedAt &&
+      (event.method === 'turn/completed' || event.method === 'observer/activity' && event.params?.completed))) {
       void callbacks.current.onTurnsCompleted?.();
     }
   }, [applyEvent, setApprovals, setLiveByThread, setPresence, setLocalActivity]);

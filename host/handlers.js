@@ -1,7 +1,7 @@
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join, isAbsolute } from 'node:path';
 import { randomUUID } from 'node:crypto';
-import { badRequest, clampLimit, mapThread } from './helpers.js';
+import { badRequest, clampLimit, mapThread, messageInput } from './helpers.js';
 import { MAX_PAGE, MAX_TURNS_PAGE, MAX_BODY_BYTES } from './constants.js';
 import { readTurnPage } from './turn-history.js';
 
@@ -28,6 +28,7 @@ export function createHandlers(runtime, hub, store, approvals, stateDir, navigat
       // resumeSafe guards the next turn; an acknowledged send can still be running.
       sendStatus: record.resumeSafe !== false ? 'idle' : record.lastTurnId ? 'confirmed' : sending.has(threadId) ? 'sending' : 'unknown',
       approvalsReviewer: runtime.owns.get(threadId)?.approvalsReviewer ?? record.approvalsReviewer ?? 'user',
+      approvalsReviewerOverride: record.approvalsReviewer ?? null,
       model: runtime.owns.get(threadId)?.model ?? null,
       effort: runtime.owns.get(threadId)?.effort ?? null,
       lastTurnId: record.lastTurnId ?? null,
@@ -60,6 +61,7 @@ export function createHandlers(runtime, hub, store, approvals, stateDir, navigat
     const sidebarPositions = new Map((sidebar ?? [])
       .filter(({ sectionPosition }) => sectionPosition != null)
       .map(({ thread, sectionPosition }) => [thread.id, sectionPosition]));
+    const sidebarReadStates = new Map((sidebar ?? []).map(({ thread, readState }) => [thread.id, readState]));
     const seen = new Set();
     const data = [];
     for (const thread of [...newThreads, ...listed]) {
@@ -67,6 +69,7 @@ export function createHandlers(runtime, hub, store, approvals, stateDir, navigat
       seen.add(thread.id);
       data.push({
         ...mapThread(thread), ...(nav?.classify(thread) ?? {}),
+        readState: result?.readStates?.[thread.id] ?? sidebarReadStates.get(thread.id) ?? null,
         sectionPosition: sidebarPositions.get(thread.id) ?? null,
         presence: presenceOf(thread.id),
         ...(unlisted.has(thread.id) ? { unlisted: true } : {}),
@@ -122,7 +125,15 @@ export function createHandlers(runtime, hub, store, approvals, stateDir, navigat
         break;
       }
     } while (cursor);
-    return { ...meta, turnCount: count, turnCountTruncated: truncated, presence: presenceOf(threadId) };
+    return { ...meta, readState: result.readState ?? null, turnCount: count, turnCountTruncated: truncated, presence: presenceOf(threadId) };
+  }
+
+  async function markRead(payload) {
+    const { threadId, expectedRevision } = payload;
+    if (typeof threadId !== 'string' || !threadId || typeof expectedRevision !== 'string' || !expectedRevision) {
+      throw badRequest('缺少会话 ID 或未读版本');
+    }
+    return runtime.request('thread/readState/update', { threadId, expectedRevision, operation: { type: 'read' } });
   }
 
   async function listModels(payload) {
@@ -149,14 +160,20 @@ export function createHandlers(runtime, hub, store, approvals, stateDir, navigat
     if (payload.model) params.model = String(payload.model);
     if (payload.effort) params.effort = String(payload.effort);
     if (payload.summary) params.summary = String(payload.summary);
-    if (payload.approvalsReviewer !== undefined) {
-      if (!['user', 'auto_review'].includes(payload.approvalsReviewer)) throw badRequest('无效的审批方式');
+    const reviewer = payload.approvalsReviewer;
+    if (reviewer !== undefined) {
+      if (!['default', 'user', 'auto_review'].includes(reviewer)) throw badRequest('无效的审批方式');
+      params.approvalsReviewer = reviewer;
+      if (reviewer === 'default') {
+        const cwd = runtime.owns.get(params.threadId)?.cwd;
+        const { config } = await runtime.request('config/read', { cwd });
+        params.approvalsReviewer = config.approvals_reviewer ?? 'user';
+      }
       if (approvals.snapshot().some(request => request.threadId === params.threadId)) throw badRequest('请先处理当前待审批请求，再切换审批方式', 'approval-pending');
-      params.approvalsReviewer = payload.approvalsReviewer;
     }
     await runtime.request('thread/settings/update', params, 60_000);
     const { threadId, ...settings } = params;
-    if (params.approvalsReviewer) store.set(threadId, { approvalsReviewer: params.approvalsReviewer });
+    if (reviewer !== undefined) store.set(threadId, { approvalsReviewer: reviewer === 'default' ? null : reviewer });
     runtime.owns.set(threadId, { ...runtime.owns.get(threadId), ...settings });
     hub.push('presence/changed', { threadId, presence: presenceOf(threadId) });
     return { ok: true, threadId, ...settings, settings, presence: presenceOf(threadId) };
@@ -165,16 +182,18 @@ export function createHandlers(runtime, hub, store, approvals, stateDir, navigat
   async function resumeThread(payload) {
     if (!payload.threadId) throw badRequest('缺少 threadId');
     const threadId = String(payload.threadId);
-    const params = { threadId, approvalsReviewer: store.get(threadId).approvalsReviewer ?? 'user' };
+    const params = { threadId };
+    const record = store.get(threadId);
+    if (record.approvalsReviewer) params.approvalsReviewer = record.approvalsReviewer;
     if (payload.approvalPolicy) params.approvalPolicy = payload.approvalPolicy;
     if (payload.sandbox) params.sandbox = payload.sandbox;
     if (payload.model) params.model = payload.model;
     try {
       const result = await runtime.request('thread/resume', params, 60_000);
       if (result?.thread?.id !== threadId) throw badRequest('thread/resume 返回了不同的线程', 'resume-mismatch');
-      const settings = threadSettings(result, { approvalsReviewer: params.approvalsReviewer });
-      runtime.owns.set(threadId, { resumedAt: Date.now(), ...settings });
-      store.set(threadId, { resumeSafe: store.get(threadId).resumeSafe !== false, owner: 'panel', reopenedAt: Date.now(), approvalsReviewer: settings.approvalsReviewer });
+      const settings = threadSettings(result, params.approvalsReviewer ? { approvalsReviewer: params.approvalsReviewer } : {});
+      runtime.owns.set(threadId, { resumedAt: Date.now(), cwd: result.thread.cwd, ...settings });
+      store.set(threadId, { resumeSafe: store.get(threadId).resumeSafe !== false, owner: 'panel', reopenedAt: Date.now() });
       hub.push('presence/changed', { threadId, presence: presenceOf(threadId) });
       return { thread: mapThread(result.thread), settings, presence: presenceOf(threadId), approvalsReviewer: settings.approvalsReviewer };
     } catch (error) {
@@ -209,16 +228,13 @@ export function createHandlers(runtime, hub, store, approvals, stateDir, navigat
     if (sending.has(threadId)) throw badRequest('该线程正在发送', 'send-in-progress');
     sending.add(threadId);
     try {
-      if (!text.trim() && !(Array.isArray(payload.images) && payload.images.length)) throw badRequest('消息内容为空');
+      const input = messageInput(text, payload.images);
+      if (!input.length) throw badRequest('消息内容为空');
       const record = store.get(threadId);
       if (record.resumeSafe === false) {
         throw badRequest(record.lastTurnId ? '上一轮已发送，尚未核实结束；请使用补充、排队或「刷新核对」' : '上一次发送结果未确认（unsafe）：请先「刷新核对」，本面板不会自动重发', 'unsafe');
       }
       if (!runtime.isOwned(threadId)) throw badRequest('请先进入会话', 'not-owned');
-      const input = [];
-      if (text.trim()) input.push({ type: 'text', text, text_elements: [] });
-      for (const path of payload.images ?? []) input.push({ type: 'localImage', path: String(path) });
-
       store.set(threadId, { resumeSafe: false, lastTurnId: null, pendingText: text, completionTurnId: null, unsafeAt: Date.now() });
       hub.push('presence/changed', { threadId, presence: presenceOf(threadId) });
       try {
@@ -263,14 +279,14 @@ export function createHandlers(runtime, hub, store, approvals, stateDir, navigat
 
   async function steerTurn(payload) {
     const threadId = String(payload?.threadId ?? '');
-    const text = String(payload?.text ?? '');
-    if (!threadId || !text.trim()) throw badRequest('缺少 threadId 或 text');
+    const input = messageInput(String(payload?.text ?? ''), payload?.images);
+    if (!threadId || !input.length) throw badRequest('缺少会话 ID 或消息内容');
     if (!runtime.isOwned(threadId)) throw badRequest('尚未接入该会话', 'not-owned');
     const state = hub.threadState(threadId);
     if (!state.turnId || !state.running) throw badRequest('当前没有运行中的轮次，无法插话', 'no-active-turn');
     const result = await runtime.request(
       'turn/steer',
-      { threadId, expectedTurnId: state.turnId, input: [{ type: 'text', text, text_elements: [] }] },
+      { threadId, expectedTurnId: state.turnId, input },
       30_000,
     );
     return { turnId: result?.turnId ?? state.turnId };
@@ -288,15 +304,15 @@ export function createHandlers(runtime, hub, store, approvals, stateDir, navigat
 
   async function queueAdd(payload) {
     const threadId = String(payload?.threadId ?? '');
-    const text = String(payload?.text ?? '');
-    if (!threadId || !text.trim()) throw badRequest('缺少 threadId 或 text');
+    const input = messageInput(String(payload?.text ?? ''), payload?.images);
+    if (!threadId || !input.length) throw badRequest('缺少会话 ID 或消息内容');
     if (!runtime.isOwned(String(payload.threadId))) throw badRequest('尚未接入该会话', 'not-owned');
     const result = await runtime.request(
       'thread/queue/add',
       {
         threadId,
         clientUserMessageId: payload.clientUserMessageId ?? randomUUID(),
-        input: [{ type: 'text', text, text_elements: [] }],
+        input,
       },
       30_000,
     );
@@ -376,7 +392,7 @@ export function createHandlers(runtime, hub, store, approvals, stateDir, navigat
   async function startThread(payload) {
     const cwd = String(payload?.cwd ?? '').trim();
     if (!cwd || !isAbsolute(cwd)) throw badRequest('工作目录 cwd 必须是绝对路径');
-    const params = { cwd, approvalsReviewer: 'user', ephemeral: false };
+    const params = { cwd, ephemeral: false };
     if (payload.projectId) {
       const snapshot = await navigation?.snapshot();
       const project = snapshot?.value.projects.find(project => project.id === payload.projectId && project.nativeId);
@@ -389,9 +405,9 @@ export function createHandlers(runtime, hub, store, approvals, stateDir, navigat
     const result = await runtime.request('thread/start', params, 60_000);
     const threadId = result?.thread?.id;
     if (!threadId) throw badRequest('thread/start 未返回线程');
-    const settings = threadSettings(result, { approvalsReviewer: 'user' });
-    runtime.owns.set(threadId, { resumedAt: Date.now(), ...settings, newThread: result.thread });
-    store.set(threadId, { resumeSafe: true, owner: 'panel', createdByPanel: true, approvalsReviewer: settings.approvalsReviewer });
+    const settings = threadSettings(result);
+    runtime.owns.set(threadId, { resumedAt: Date.now(), cwd: result.thread.cwd ?? cwd, ...settings, newThread: result.thread });
+    store.set(threadId, { resumeSafe: true, owner: 'panel', createdByPanel: true });
     hub.push('presence/changed', { threadId, presence: presenceOf(threadId) });
     return { thread: mapThread(result.thread), settings, presence: presenceOf(threadId) };
   }
@@ -435,6 +451,7 @@ export function createHandlers(runtime, hub, store, approvals, stateDir, navigat
     list: listThreads,
     turns: listTurns,
     read: readThreadMeta,
+    'read.mark': markRead,
     models: listModels,
     settings: updateSettings,
     resume: resumeThread,

@@ -1,3 +1,8 @@
+export const IMAGE_MIME_TYPES = {
+  '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.gif': 'image/gif',
+  '.webp': 'image/webp', '.avif': 'image/avif', '.bmp': 'image/bmp',
+};
+
 export function parseFileLink(href) {
   if (typeof href !== 'string' || !href || href.startsWith('#') || href.startsWith('//')) return null;
   let value = href, page;
