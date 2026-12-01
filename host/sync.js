@@ -1,12 +1,13 @@
 import { stat } from 'node:fs/promises';
 import { createHash } from 'node:crypto';
 import { badRequest, mapThread } from './helpers.js';
+import { readTurnPage } from './turn-history.js';
 
 export function createThreadSync(runtime, hub, observer) {
   const pending = new Map();
   const snapshots = new Map();
 
-  async function load(threadId) {
+  async function load(threadId, limit, key) {
     let reader = runtime;
     let { thread } = await runtime.request('thread/read', { threadId, includeTurns: false });
     if (!thread) throw badRequest('线程不存在');
@@ -27,28 +28,43 @@ export function createThreadSync(runtime, hub, observer) {
     // threads can change in memory before disk flush, so always read their tail.
     const file = thread.path ? await stat(thread.path).catch(() => null) : null;
     const stamp = file ? `${file.dev}:${file.ino}:${file.size}:${file.mtimeMs}` : null;
-    const old = snapshots.get(threadId);
-    let turns;
-    if (source === 'history' && stamp && old?.stamp === stamp && old.observation.source === source) turns = old.turns;
+    const old = snapshots.get(key);
+    let page;
+    if (source === 'history' && stamp && old?.stamp === stamp && old.observation.source === source) page = old.page;
     else {
-      const page = await reader.request('thread/turns/list', { threadId, limit: 2, itemsView: 'full', sortDirection: 'desc' }, 30_000);
-      turns = (page.data ?? []).map((turn, index) => !verified && index === 0 && ['interrupted', 'inProgress'].includes(turn.status)
-        ? { ...turn, recordedStatus: turn.status, status: 'unknown', statusAuthoritative: false }
-        : { ...turn, statusAuthoritative: verified || turn.status !== 'interrupted' });
+      page = await readTurnPage(reader, { threadId, limit, itemsView: 'full', sortDirection: 'desc' }, 30_000);
+      if (limit > 2 && Buffer.byteLength(JSON.stringify(page)) > 6 * 1024 * 1024) {
+        for (const count of [10, 5, 2, 1]) {
+          page = await readTurnPage(reader, { threadId, limit: count, itemsView: 'full', sortDirection: 'desc' }, 30_000);
+          if (Buffer.byteLength(JSON.stringify(page)) <= 6 * 1024 * 1024) break;
+        }
+        if (Buffer.byteLength(JSON.stringify(page)) > 6 * 1024 * 1024) {
+          page = await readTurnPage(reader, { threadId, limit: 1, itemsView: 'summary', sortDirection: 'desc' }, 30_000);
+        }
+      }
     }
+    const turns = (page.data ?? []).map((turn, index) => !verified && index === 0 && ['interrupted', 'inProgress'].includes(turn.status)
+      ? { ...turn, recordedStatus: turn.status, status: 'unknown', statusAuthoritative: false }
+      : { ...turn, statusAuthoritative: verified || turn.status !== 'interrupted' });
     const revision = createHash('sha256').update(JSON.stringify({ turns, state: observation.state, source, activeFlags: observation.activeFlags })).digest('hex');
-    const result = { thread: mapThread(thread), turns, observation, revision, stamp };
-    snapshots.delete(threadId); snapshots.set(threadId, result);
+    const result = { thread: mapThread(thread), turns, observation, revision, stamp, page, path: thread.path };
+    snapshots.delete(key); snapshots.set(key, result);
     while (snapshots.size > 8) snapshots.delete(snapshots.keys().next().value);
     return result;
   }
 
-  return async payload => {
+  function read(threadId, limit) {
+    const key = JSON.stringify([threadId, limit]);
+    if (!pending.has(key)) pending.set(key, load(threadId, limit, key).finally(() => pending.delete(key)));
+    return pending.get(key);
+  }
+  async function sync(payload) {
     const threadId = String(payload.threadId ?? '');
     if (!threadId) throw badRequest('缺少 threadId');
-    if (!pending.has(threadId)) pending.set(threadId, load(threadId).finally(() => pending.delete(threadId)));
-    const { stamp, ...result } = await pending.get(threadId);
-    const unchanged = payload.revision === result.revision;
-    return { ...result, ...(unchanged ? { turns: undefined } : {}), unchanged };
-  };
+    const { thread, turns, observation, revision } = await read(threadId, 2);
+    const unchanged = payload.revision === revision;
+    return { thread, turns: unchanged ? undefined : turns, observation, revision, unchanged };
+  }
+  sync.read = read;
+  return sync;
 }

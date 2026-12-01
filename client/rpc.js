@@ -1,4 +1,5 @@
 import { ENDPOINT } from '../shared/identity.js';
+import { readEventStream } from './event-stream.js';
 
 export function createClient(connection) {
   return {
@@ -38,6 +39,9 @@ export function createClient(connection) {
     sync(params, signal) {
       return this.call('sync', params, signal);
     },
+    catchupThread(params, signal) {
+      return this.call('thread.catchup', params, signal);
+    },
     models() {
       return this.call('models', {});
     },
@@ -68,6 +72,7 @@ export function createClient(connection) {
     events(params, signal) {
       return this.call('events', params, signal);
     },
+    eventsStream: readEventStream,
     reconcile(params) { return this.call('reconcile', params); },
     presence(params) {
       return this.call('presence', params);

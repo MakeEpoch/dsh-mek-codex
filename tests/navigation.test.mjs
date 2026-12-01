@@ -3,6 +3,9 @@ import assert from 'node:assert/strict';
 import { mkdtemp, writeFile, readFile, rm } from 'node:fs/promises';
 import { tmpdir, homedir } from 'node:os';
 import { join, resolve } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
+import { readDesktopState } from '../host/desktop-state.js';
+import { createHandlers } from '../host/handlers.js';
 import { desktopNavigation, mergeNavigation, classifyThread, createNavigation } from '../host/navigation.js';
 import { buildSessionRows } from '../client/helpers.js';
 
@@ -56,7 +59,7 @@ test('server project deletion cannot resurrect a migrated legacy project', () =>
   assert.equal(mergeNavigation([],[],desktop).projects.length,0);
   assert.equal(mergeNavigation(null,[],desktop).projects.length,3);
 });
-test('unknown and temporary chats stay in one group without fake directory projects', () => {
+test('unknown and temporary chats appear in recent without fake directory projects', () => {
   const threads = [
     { id: 'unknown-1', cwd: '/tmp/probe/sandbox' },
     { id: 'unknown-2', cwd: '/example/shared' },
@@ -64,9 +67,8 @@ test('unknown and temporary chats stay in one group without fake directory proje
   ];
   const rows = buildSessionRows(threads,{navigation:snapshot});
   const groups = rows.filter(row => row.kind === 'group');
-  assert.deepEqual(groups.map(row => row.label),['Product B','Product A','Work project','其他聊天']);
-  assert.equal(groups.at(-1).defaultCollapsed,true);
-  assert.equal(rows.filter(row => row.kind === 'thread').length,3);
+  assert.deepEqual(groups.map(row => row.label),['Product B','Product A','Work project']);
+  assert.deepEqual(rows.slice(-4).map(row => row.label ?? row.thread.id), ['最近', 'unknown-1', 'unknown-2', 'unknown-3']);
 });
 test('pinning and custom section placement do not duplicate threads', () => {
   const threads = [
@@ -76,7 +78,8 @@ test('pinning and custom section placement do not duplicate threads', () => {
   ];
   const rows = buildSessionRows(threads,{navigation:snapshot,selectedId:'custom'});
   assert.deepEqual(rows.filter(row=>row.kind==='thread').map(row=>row.thread.id).sort(),['custom','pin','regular']);
-  assert.equal(rows.find(row=>row.cwd==='threads:section-work').defaultCollapsed,false);
+  assert.deepEqual(rows.slice(0, 3).map(row => row.label ?? row.thread.id), ['置顶', 'pin', 'Product B']);
+  assert.equal(rows.find(row => row.thread?.id === 'custom').standalone, true);
 });
 test('multiple desktop accounts never merge ambiguous custom sidebar layouts', () => {
   const other = structuredClone(state);
@@ -98,4 +101,85 @@ test('navigation adapter only reads metadata, caches native calls, and excludes 
 
 test('search with no matches leaves no empty project or section headers',()=>{
   assert.deepEqual(buildSessionRows([],{navigation:snapshot,matchesOnly:true}),[]);
+});
+
+test('SQLite uses the active desktop owner and overrides stale JSON navigation', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'mek-navigation-sqlite-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const file = join(dir, '.codex-global-state.json');
+  await writeFile(file, JSON.stringify(state));
+  const db = new DatabaseSync(join(dir, '.codex-global-state.sqlite'));
+  db.exec('CREATE TABLE settings (scope TEXT, key TEXT, value TEXT, PRIMARY KEY (scope, key)) WITHOUT ROWID');
+  const insert = db.prepare('INSERT INTO settings VALUES (?, ?, ?)');
+  const set = (scope, key, value) => insert.run(scope, key, JSON.stringify(value));
+  const owner = 'active';
+  set('global', 'electron-renderer-content-owner', owner);
+  set('global', 'local-projects', { ...state['local-projects'], d: { id: 'd', name: 'New project' } });
+  set('global', `electron-owner-value:selected-project:${owner}`, { projectId: 'd' });
+  set('atom', 'unified-sidebar-project-order-v1', ['codex:project:a']);
+  set('electron-owner-atoms:another', 'unified-sidebar-project-order-v1', ['codex:project:b']);
+  const scope = `electron-owner-atoms:${owner}`;
+  set(scope, 'unified-sidebar-project-order-v1', ['codex:project:d', 'chatgpt:project:remote', 'codex:project:b']);
+  set(scope, 'sidebar-project-expanded-v1-codex:b', false);
+  set(scope, 'sidebar-custom-sections-v3', { account: {
+    sectionOrder: ['custom:second', 'custom:first'],
+    collapsedSectionIds: ['second'],
+    sections: [
+      { id: 'first', name: '工作', itemKeys: ['codex:thread:local:custom', 'codex:project:c'] },
+      { id: 'second', name: '玩的', itemKeys: [] },
+    ],
+  } });
+  db.close();
+  const warnings = [];
+  const current = desktopNavigation(await readDesktopState(dir, undefined, warnings), dir);
+  const nav = mergeNavigation(null, [], current);
+  assert.deepEqual(warnings, []);
+  assert.deepEqual(nav.projects.map(project => project.id), ['d', 'b', 'a', 'c']);
+  assert.equal(nav.selectedProjectId, 'd');
+  assert.deepEqual(nav.sections.map(section => section.name), ['玩的', '工作']);
+  assert.equal(nav.sections[0].collapsed, true);
+  const custom = { id: 'custom', ...classifyThread({ id: 'custom' }, nav, current) };
+  const rows = buildSessionRows([custom], { navigation: nav });
+  assert.deepEqual(rows.map(row => row.label ?? row.thread.id), ['玩的', '工作', 'custom', 'Work project', '项目', 'New project', 'Product B', 'Product A']);
+  assert.equal(rows.find(row => row.projectId === 'b').defaultCollapsed, true);
+
+  // Explicit fixture paths still select JSON even when the default SQLite file exists.
+  assert.deepEqual((await readDesktopState(dir, file, warnings))['pinned-project-ids'], ['b', 'a']);
+});
+
+test('the first recent page also returns older section chats in native order and skips migrated stale pins', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'mek-navigation-threads-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const file = join(dir, 'state.json');
+  const host = `local:${resolve(process.env.CODEX_HOME || join(homedir(), '.codex'))}`;
+  await writeFile(file, JSON.stringify({
+    'pinned-thread-ids': ['stale-pin'],
+    'app-server-migrated-pinned-thread-ids-by-host': { [host]: ['stale-pin'] },
+  }));
+  const pinned = { id: 'native-pin', name: 'Pinned' };
+  const first = { id: 'first', section: pinned, updatedAt: 1 };
+  const second = { id: 'second', section: pinned, updatedAt: 2 };
+  const stale = { id: 'stale-pin', updatedAt: 3 };
+  const calls = [];
+  const runtime = { isOwned: () => false, owns: new Map(), request: async (method, params) => {
+    if (method === 'project/list') return { data: [] };
+    if (method === 'threadSection/list') return { data: [pinned] };
+    calls.push(params);
+    if (params.sectionId) return { data: [first, second] };
+    return { data: [stale, second], nextCursor: 'recent-next' };
+  } };
+  const nav = createNavigation(runtime, { globalStateFile: file });
+  const handlers = createHandlers(runtime, { threadState: () => ({}) }, { get: () => ({}) }, null, dir, nav);
+  const page = await handlers.list({ limit: 2 });
+  assert.equal(page.nextCursor, 'recent-next');
+  assert.equal(page.rawCount, 2);
+  assert.deepEqual(calls, [
+    { limit: 2, sortKey: 'updated_at' },
+    { sectionId: 'native-pin', sortKey: 'section_position', sortDirection: 'asc', archived: false, limit: 100, useStateDbOnly: true },
+  ]);
+  const rows = buildSessionRows(page.data, { navigation: page.navigation });
+  assert.deepEqual(rows.map(row => row.label ?? row.thread.id), ['置顶', 'first', 'second', '最近', 'stale-pin']);
+  await handlers.list({ limit: 2, cursor: page.nextCursor });
+  await handlers.list({ searchTerm: 'older' });
+  assert.equal(calls.length, 4);
 });

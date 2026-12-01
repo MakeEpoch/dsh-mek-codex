@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useSyncExternalStore } from 'react';
 const h = React.createElement;
 import { PLUGIN_NAME, PANEL_ID } from '../shared/identity.js';
 import { createClient } from './rpc.js';
@@ -19,7 +19,28 @@ export function apply(ctx) {
   client.speech = () => ctx.get?.('remote.speech');
   const pluginNavigation = ctx.get?.('pluginNavigation');
   if (pluginNavigation) client.openVoiceSettings = () => pluginNavigation.openBundle('@deepseek-ai/dsh-experimental-voice-input-bundle');
-  const Main = () => h(Panel, { client });
+  const initial = ctx.get?.('mekEvents');
+  let sharedEvents = initial?.version === 1 ? initial : undefined;
+  const listeners = new Set();
+  const subscribe = listener => {
+    listeners.add(listener);
+    return () => listeners.delete(listener);
+  };
+  const getSharedEvents = () => sharedEvents;
+  const select = service => {
+    if (service === sharedEvents) return;
+    sharedEvents = service;
+    for (const listener of listeners) listener();
+  };
+  ctx.inject?.(['mekEvents'], scope => {
+    const service = scope.get('mekEvents');
+    if (service?.version !== 1) return;
+    scope.effect(() => {
+      select(service);
+      return () => select(undefined);
+    }, 'codex-panel: shared MEK events');
+  });
+  const Main = () => h(Panel, { client, sharedEvents: useSyncExternalStore(subscribe, getSharedEvents) });
   ctx.effect(() => {
     const disposers = [];
     disposers.push(ctx.slots.inject('main', () => ctx.slots.register({ name: 'main', key: PANEL_ID }, Main)));

@@ -14,6 +14,7 @@ export class ReadOnlyObserver {
     this.timeout = config.observerTimeoutMs ?? 1500;
     this.retryAt = 0;
     this.disposed = false;
+    this.listeners = new Set();
   }
 
   async connect() {
@@ -23,10 +24,18 @@ export class ReadOnlyObserver {
     this.connecting = (async () => {
       const socket = new WebSocket(`ws+unix://${this.socketPath}:/`, { handshakeTimeout: this.timeout, maxPayload: 32 * 1024 * 1024 });
       const peer = new RpcPeer(message => socket.send(JSON.stringify(message)));
+      peer.onNotification((method, params) => {
+        for (const listener of this.listeners) listener(method, params);
+      });
       this.socket = socket;
       socket.on('message', raw => peer.onLine(raw.toString()));
       socket.on('error', () => peer.close());
-      socket.on('close', () => peer.close());
+      socket.on('close', () => {
+        peer.close();
+        if (this.peer === peer) {
+          for (const listener of this.listeners) listener('observer/disconnected', {});
+        }
+      });
       // Unexpected server requests must not be answered on behalf of the writer.
       peer.onRequest(() => { peer.close(); socket.terminate(); });
       try {
@@ -50,8 +59,14 @@ export class ReadOnlyObserver {
     catch (error) { this.peer?.close(); this.socket?.terminate(); this.retryAt = Date.now() + 10_000; throw error; }
   }
 
+  subscribe(listener) {
+    this.listeners.add(listener);
+    return () => this.listeners.delete(listener);
+  }
+
   close() {
     this.disposed = true;
+    this.listeners.clear();
     this.peer?.close();
     this.socket?.terminate();
   }

@@ -1,14 +1,22 @@
-import { useEffect, useCallback, useRef } from 'react';
+import { useEffect, useCallback, useRef, useState } from 'react';
 import { EVENT_TIMEOUT_MS } from '../constants.js';
 import { decisionLabel } from '../helpers.js';
 import { appendReasoningDelta } from '../reasoning.js';
+import { followSharedEvents } from '../event-stream.js';
 
-export function useEvents({ client, connected, pushNotice, setLiveByThread, setPresence, setRuntimeMap, setApprovals }) {
-  const lastSeqRef = useRef(0);
+export function useEvents({ client, sharedEvents, connected, pushNotice, setLiveByThread, setPresence, setApprovals, onTurnsCompleted, onHealth, onExternalActivity }) {
+  const callbacks = useRef(null);
+  callbacks.current = { onTurnsCompleted, onHealth, onExternalActivity };
+  const cursor = useRef({ since: 0 });
+  const [source, setSource] = useState(null);
   const applyEvent = useCallback(
     (event) => {
       const { method, params } = event;
       const threadId = params?.threadId ?? null;
+      if (method === 'observer/activity' || method === 'observer/disconnected') {
+        callbacks.current.onExternalActivity?.(threadId, params?.running);
+        return;
+      }
       const setLive = (update) => setLiveByThread(previous => ({ ...previous, [threadId]: { ...(typeof update === 'function' ? update(previous[threadId] ?? {}) : update), updatedAt: Date.now() } }));
       if (method === 'turn/started') {
         setLive({
@@ -132,18 +140,88 @@ export function useEvents({ client, connected, pushNotice, setLiveByThread, setP
     [pushNotice],
   );
 
+  const applyBatch = useCallback((result, subscribedAt, streaming) => {
+    if (result.reset || result.lastSeq < cursor.current.since) {
+      setLiveByThread({});
+      callbacks.current.onExternalActivity?.(null);
+      cursor.current = { since: 0 };
+    }
+    const events = (result.events ?? []).filter(event => event.seq === undefined || event.seq > cursor.current.since);
+    cursor.current = { since: result.lastSeq ?? cursor.current.since, streamId: result.streamId ?? cursor.current.streamId };
+    for (const event of events) applyEvent(event);
+    if (result.pendingApprovals) setApprovals(result.pendingApprovals);
+    if (result.presence) setPresence(previous => result.fullPresence ? result.presence : { ...previous, ...result.presence });
+    if (streaming && result.health) {
+      if (result.health.status !== 'connected') setLiveByThread({});
+      callbacks.current.onHealth?.(result.health);
+    }
+    if (events.some(event => event.method === 'turn/completed' && event.at >= subscribedAt)) {
+      void callbacks.current.onTurnsCompleted?.();
+    }
+  }, [applyEvent, setApprovals, setLiveByThread, setPresence]);
+
   useEffect(() => {
-    if (!connected) return undefined;
+    cursor.current = { since: 0 };
+  }, [client]);
+
+  useEffect(() => {
+    setSource(null);
+    const subscribedAt = Date.now();
+    if (sharedEvents) {
+      let stop;
+      const sync = () => {
+        if (document.hidden) {
+          stop?.();
+          stop = undefined;
+        } else stop ??= followSharedEvents(sharedEvents, client.events.bind(client), () => cursor.current,
+          batch => applyBatch(batch, subscribedAt, true));
+      };
+      document.addEventListener('visibilitychange', sync);
+      sync();
+      return () => {
+        document.removeEventListener('visibilitychange', sync);
+        stop?.();
+      };
+    }
+    if (typeof client.eventsStream !== 'function') return;
+    const controller = new AbortController();
+    let received = false, retry, delay = 500;
+    async function connect() {
+      try {
+        await client.eventsStream(cursor.current, result => {
+          if (controller.signal.aborted) return;
+          applyBatch(result, subscribedAt, true);
+          received = true;
+          delay = 500;
+          setSource('sse');
+        }, controller.signal);
+      } catch (error) {
+        if (controller.signal.aborted) return;
+        if (!received || error?.code === 'no-event-stream') {
+          setSource('poll');
+          return;
+        }
+      }
+      if (controller.signal.aborted) return;
+      if (!received) { setSource('poll'); return; }
+      setSource(null);
+      retry = setTimeout(connect, delay);
+      delay = Math.min(5000, delay * 2);
+    }
+    void connect();
+    return () => { controller.abort(); clearTimeout(retry); };
+  }, [client, sharedEvents, applyBatch]);
+
+  useEffect(() => {
+    if (sharedEvents || !connected || typeof client.eventsStream === 'function' && source !== 'poll') return;
     let cancelled = false;
+    const subscribedAt = Date.now();
     const controller = new AbortController();
     (async () => {
       while (!cancelled) {
         try {
-          const result = await client.events({ since: lastSeqRef.current, timeoutMs: EVENT_TIMEOUT_MS }, controller.signal);
-          lastSeqRef.current = result.lastSeq ?? lastSeqRef.current;
-          for (const event of result.events ?? []) applyEvent(event);
-          setApprovals(result.pendingApprovals ?? []);
-          setPresence((previous) => ({ ...previous, ...result.presence }));
+          const result = await client.events({ ...cursor.current, timeoutMs: EVENT_TIMEOUT_MS }, controller.signal);
+          if (!cancelled) applyBatch(result, subscribedAt, false);
         } catch (cause) {
           if (cancelled || cause?.name === 'AbortError') break;
           await new Promise((resolve) => setTimeout(resolve, 1200));
@@ -154,6 +232,6 @@ export function useEvents({ client, connected, pushNotice, setLiveByThread, setP
       cancelled = true;
       controller.abort();
     };
-  }, [client, connected, applyEvent]);
-
+  }, [client, connected, sharedEvents, source, applyBatch]);
+  return Boolean(sharedEvents) || source === 'sse';
 }

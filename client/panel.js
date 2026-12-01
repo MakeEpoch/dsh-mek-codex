@@ -12,7 +12,7 @@ import { Conversation } from './conversation.js';
 import { Icon } from './components/icon.js';
 import { Dialog } from './components/dialog.js';
 
-export function Panel({ client }) {
+export function Panel({ client, sharedEvents }) {
   const [health, setHealth] = useState(null);
   const [healthError, setHealthError] = useState('');
   const [query, setQuery] = useState('');
@@ -33,6 +33,14 @@ export function Panel({ client }) {
   const [models, setModels] = useState([]);
   const [newProjectId, setNewProjectId] = useState('');
   const [presence, setPresence] = useState({});
+  const [externalActivity, setExternalActivity] = useState({});
+  const [observed, setObserved] = useState(null);
+  const observeThread = useCallback((id, running) => {
+    setObserved(previous => {
+      if (running === null) return previous?.id === id ? null : previous;
+      return previous?.id === id && previous.running === running ? previous : { id, running };
+    });
+  }, []);
   const [occupied, setOccupied] = useState({});
   const [runtimeMap, setRuntimeMap] = useState({});
   const [liveByThread, setLiveByThread] = useState({});
@@ -52,13 +60,20 @@ export function Panel({ client }) {
     setRuntimeMap((previous) => ({ ...previous, [threadId]: { ...(previous[threadId] ?? {}), ...patch } }));
   }, []);
 
+  const streaming = useEvents({
+    client, sharedEvents, connected, pushNotice, setLiveByThread, setPresence, setApprovals, onTurnsCompleted: refreshList,
+    onHealth: value => { setHealth(value); setHealthError(''); },
+    onExternalActivity: (id, running) => setExternalActivity(previous =>
+      id ? { ...previous, [id]: running } : {}),
+  });
+
   /* ---- health ---- */
   const alive = useRef(true);
   const loadHealth = useCallback(
     async (signal) => {
       try {
         const value = await client.health(signal);
-        if (alive.current) {
+        if (alive.current && !signal?.aborted) {
           setHealth(value);
           setHealthError('');
         }
@@ -72,14 +87,17 @@ export function Panel({ client }) {
   useEffect(() => {
     alive.current = true;
     const controller = new AbortController();
-    void loadHealth(controller.signal);
-    const timer = setInterval(() => void loadHealth(controller.signal), REFRESH_MS);
+    let timer;
+    if (!streaming) {
+      void loadHealth(controller.signal);
+      timer = setInterval(() => void loadHealth(controller.signal), REFRESH_MS);
+    }
     return () => {
       alive.current = false;
       controller.abort();
       clearInterval(timer);
     };
-  }, [loadHealth]);
+  }, [loadHealth, streaming]);
 
   /* ---- models ---- */
   useEffect(() => {
@@ -101,8 +119,6 @@ export function Panel({ client }) {
     const timer = setTimeout(() => setDebouncedQuery(query.trim()), 250);
     return () => clearTimeout(timer);
   }, [query]);
-
-  useEvents({ client, connected, pushNotice, setLiveByThread, setPresence, setRuntimeMap, setApprovals });
 
   const { resume, release, createThread, renameThread, archiveThread, deleteThread, sendMessage, steer, interrupt, queueAdd, queueList, reconcile, applySettings, decide, releaseRuntime } = useActions({ client, pushNotice, setBusy, setPresence, setOccupied, setThreadRuntime, refreshList, knownCwds, setSelectedId, runtimeMap, setRuntimeMap, setHealth, setLiveByThread, setApprovals });
 
@@ -130,20 +146,26 @@ export function Panel({ client }) {
       rows,
       selectedId,
       presenceOf: (threadId) => presence[threadId] ?? null,
+      runningOf: thread => connected && !stale && (
+        (observed?.id === thread.id ? observed.running : null) ?? externalActivity[thread.id]
+        ?? ((presence[thread.id]?.threadStatus ?? thread.status) === 'active')
+      ),
       occupiedOf: (threadId) => Boolean(occupied[threadId]),
       onSelect: id => { setSelectedId(id); if (window.innerWidth <= 760) setSidebarOpen(false); },
+      onNewInProject: projectId => openNew(projectId),
+      canCreate: connected && !busy,
       hasMore: Boolean(cursor) && !updating && connected,
       loadingMore,
       onLoadMore: loadMore,
       resetKey,
     });
 
-  const openNew = () => {
+  function openNew(projectId) {
     const selected = items.find(item => item.id === selectedId);
-    const project = navigation?.projects.find(project => project.id === (selected?.projectId || navigation.selectedProjectId));
+    const project = navigation?.projects.find(project => project.id === (projectId || selected?.projectId || navigation.selectedProjectId));
     setNewProjectId(project?.nativeId ? project.id : '');
-    setNewCwd(project?.roots[0] || selected?.cwd || ''); setShowNew(true);
-  };
+    setNewCwd(project?.roots[0] || (!projectId && selected?.cwd) || ''); setShowNew(true);
+  }
   const unreadApprovals = approvals.filter(request => request.threadId !== selectedId);
   return h('div', { className: 'cp-root' }, h('style', null, CSS),
     h('div', { className: 'cp-main' },
@@ -151,7 +173,7 @@ export function Panel({ client }) {
       h('aside', { className: `cp-side${sidebarOpen ? ' open' : ' closed'}`, 'aria-label': '项目与聊天', inert: sidebarOpen ? undefined : '' },
         h('div', { className: 'cp-sidebar-top' }, h('strong', null, 'Codex'), h('span', { className: 'cp-spacer' }),
           h('button', { className: 'cp-icon-btn', 'aria-label': '搜索聊天', 'aria-expanded': searchOpen, onClick: () => setSearchOpen(value => !value) }, h(Icon, { name: 'search' }))),
-        h('button', { className: 'cp-new-chat', disabled: !connected || busy, onClick: openNew }, h(Icon, { name: 'edit', size: 17 }), '新聊天'),
+        h('button', { className: 'cp-new-chat', disabled: !connected || busy, onClick: () => openNew() }, h(Icon, { name: 'edit', size: 17 }), '新聊天'),
         searchOpen ? h('div', { className: 'cp-side-tools' }, h('input', { className: 'cp-search', type: 'search', placeholder: '搜索聊天标题', 'aria-label': '搜索聊天标题', value: query, autoFocus: true, onChange: event => setQuery(event.target.value) })) : null,
         h('div', { className: 'cp-project-heading' }, h('span', null, archived ? '已归档聊天' : '聊天导航'), h('span', { className: 'cp-spacer' }),
           h('details', { className: 'cp-menu' }, h('summary', { 'aria-label': '筛选聊天', className: filterActive ? 'active' : '' }, h(Icon, { name: 'filter', size: 15 })),
@@ -171,10 +193,10 @@ export function Panel({ client }) {
             h('button', { onClick: () => void client.restart().then(setHealth).catch(error => pushNotice(error.message)), disabled: busy }, '重新连接'),
             h('button', { className: 'danger', onClick: releaseRuntime, disabled: busy }, '释放运行时'))))),
       h(Conversation, {
-        key: selectedId || 'empty', client, threadId: selectedId, connected, globalBusy: busy,
+        key: selectedId || 'empty', client, threadId: selectedId, connected, streaming, sharedEvents, onObservation: observeThread, globalBusy: busy,
         occupied: Boolean(occupied[selectedId]), runtime: selectedId ? runtimeFor(selectedId) : null, live,
         approvals: approvals.filter(request => request.threadId === selectedId), models, notices,
-        onToggleSidebar: () => setSidebarOpen(value => !value), onNewThread: openNew,
+        onToggleSidebar: () => setSidebarOpen(value => !value), onNewThread: () => openNew(),
         draftSnapshot: drafts[selectedId], onDraftChange: saveDraft,
         onResume: resume, onRelease: release, onSend: sendMessage, onSteer: steer, onInterrupt: interrupt,
         onQueue: queueAdd, onQueueList: queueList, onRefreshReconcile: reconcile,

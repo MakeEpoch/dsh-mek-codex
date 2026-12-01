@@ -82,6 +82,7 @@ export class CodexRuntime {
 
   setState(patch) {
     this.state = { ...this.state, ...patch };
+    this.hub.push('runtime/changed');
     return this.snapshot();
   }
 

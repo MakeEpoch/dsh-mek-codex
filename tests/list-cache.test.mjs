@@ -24,6 +24,22 @@ test('cache keeps bounded list metadata without runtime permissions or message c
   assert.equal(value.includes('resumeSafe'), false);
 });
 
+test('cache retains pin and custom section order even beyond the recent-page limit', () => {
+  const cache = createListCache(browser());
+  const items = Array.from({ length: 100 }, (_, index) => ({ id: `recent-${index}` }));
+  items.push({ id: 'pin', pinned: true, sectionPosition: 1 });
+  items.push({ id: 'custom', section: { id: 'work', name: '工作' }, sectionPosition: 0 });
+  const projects = [{ id: 'p', expanded: false, threadOrder: ['c'] }];
+  const sections = [{ id: 'work', name: '工作', collapsed: true, items: ['thread:custom'] }];
+  assert.equal(cache.write(items, { projects, sections, pinnedItems: ['thread:pin'], chatSort: 'updated_at' }), true);
+  const restored = cache.read();
+  assert.deepEqual(restored.items.slice(0, 2).map(item => [item.id, item.sectionPosition]), [['pin', 1], ['custom', 0]]);
+  assert.deepEqual(restored.navigation.sections, sections);
+  assert.equal(restored.navigation.projects[0].expanded, false);
+  assert.deepEqual(restored.navigation.projects[0].threadOrder, ['c']);
+  assert.deepEqual(restored.navigation.pinnedItems, ['thread:pin']);
+});
+
 test('corrupt, expired, incompatible and oversized caches fall back to the server', () => {
   for (const raw of ['{', JSON.stringify({ version: 9, savedAt: Date.now(), items: [] }),
     JSON.stringify({ version: 1, savedAt: Date.now() - 8 * 86400000, items: [] }), 'x'.repeat(512 * 1024 + 1)]) {

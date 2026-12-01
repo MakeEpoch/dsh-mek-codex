@@ -1,9 +1,13 @@
 import { EVENT_BUFFER_PER_THREAD } from './constants.js';
+import { randomUUID } from 'node:crypto';
 
 export class EventHub {
   constructor() {
     this.seq = 0;
+    this.streamId = randomUUID();
+    this.evictedThrough = 0;
     this.buffers = new Map();
+    this.listeners = new Set();
     this.waiters = new Set();
     this.turnState = new Map();
   }
@@ -14,7 +18,10 @@ export class EventHub {
     const key = threadId ?? '(global)';
     const buffer = this.buffers.get(key) ?? [];
     buffer.push(event);
-    if (buffer.length > EVENT_BUFFER_PER_THREAD) buffer.splice(0, buffer.length - EVENT_BUFFER_PER_THREAD);
+    if (buffer.length > EVENT_BUFFER_PER_THREAD) {
+      const removed = buffer.splice(0, buffer.length - EVENT_BUFFER_PER_THREAD);
+      this.evictedThrough = Math.max(this.evictedThrough, removed.at(-1).seq);
+    }
     this.buffers.set(key, buffer);
 
     if (threadId) {
@@ -33,7 +40,13 @@ export class EventHub {
       this.turnState.set(threadId, state);
     }
     for (const wake of [...this.waiters]) wake();
+    for (const listener of this.listeners) listener(event);
     return event;
+  }
+
+  subscribe(listener) {
+    this.listeners.add(listener);
+    return () => this.listeners.delete(listener);
   }
 
   get lastSeq() {

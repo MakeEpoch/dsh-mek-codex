@@ -5,9 +5,51 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { EventHub } from '../host/events.js';
 import { createThreadSync } from '../host/sync.js';
+import { createThreadFeed } from '../host/thread-feed.js';
 import { ReadOnlyObserver } from '../host/observer.js';
 import { WebSocketServer } from 'ws';
 import { createServer } from 'node:http';
+import { setTimeout as delay } from 'node:timers/promises';
+
+test('selected thread observers share one file watch and recover deltas by cursor', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'mek-thread-feed-'));
+  const file = join(dir, 'rollout');
+  await writeFile(file, 'initial');
+  let loads = 0, text = 'first';
+  const hub = new EventHub();
+  const feed = createThreadFeed(async () => {
+    loads++;
+    return { path: file, thread: { id: 'thread' }, page: { nextCursor: 'older' },
+      turns: [{ id: 'turn', status: 'completed', items: [{ id: 'i', text }] }],
+      observation: { source: 'history', checkedAt: Date.now(), verified: false, state: 'unknown' } };
+  }, hub);
+  t.after(async () => { feed.close(); await rm(dir, { recursive: true, force: true }); });
+  const snapshots = [], updates = [];
+  const watch = feed.follow('thread', {
+    snapshot: (_event, value) => snapshots.push(value),
+    patch: (_base, _event, value) => updates.push(value),
+  });
+  const another = feed.follow('thread', { snapshot() {}, patch() {} });
+  const until = async condition => {
+    for (let i = 0; i < 100 && !condition(); i++) await delay(15);
+    assert.ok(condition());
+  };
+  await until(() => snapshots.length === 1);
+  assert.equal(loads, 1);
+  assert.equal(snapshots[0].nextCursor, 'older');
+  text = 'changed from disk';
+  await writeFile(file, text);
+  await until(() => updates.length === 1);
+  assert.equal(loads, 2);
+  assert.equal(updates[0]['turn:turn'].items[0].text, text);
+  assert.equal(updates[0].thread, undefined);
+  assert.deepEqual(feed.recover({ threadId: 'thread', streamId: snapshots[0].streamId, since: 1 }), { patches: updates });
+  assert.deepEqual(feed.recover({ threadId: 'thread', streamId: snapshots[0].streamId, since: 2 }), { patches: [] });
+  watch();
+  assert.equal(hub.listeners.size, 1);
+  another();
+  assert.equal(hub.listeners.size, 0);
+});
 
 test('cold history cannot turn an external active session into an interrupted verdict', async t => {
   const dir = await mkdtemp(join(tmpdir(), 'mek-sync-')); t.after(() => rm(dir, { recursive: true, force: true }));

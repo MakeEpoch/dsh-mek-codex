@@ -3,6 +3,7 @@ import { join, isAbsolute } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { badRequest, clampLimit, mapThread } from './helpers.js';
 import { MAX_PAGE, MAX_TURNS_PAGE, MAX_BODY_BYTES } from './constants.js';
+import { readTurnPage } from './turn-history.js';
 
 function threadSettings(result, defaults = {}) {
   const settings = { ...defaults, ...result?.settings };
@@ -13,7 +14,7 @@ function threadSettings(result, defaults = {}) {
   return settings;
 }
 
-export function createHandlers(runtime, hub, store, approvals, stateDir, navigation) {
+export function createHandlers(runtime, hub, store, approvals, stateDir, navigation, observer) {
   const sending = new Set();
   function presenceOf(threadId) {
     const state = hub.threadState(threadId);
@@ -40,14 +41,35 @@ export function createHandlers(runtime, hub, store, approvals, stateDir, navigat
     if (payload.searchTerm) params.searchTerm = String(payload.searchTerm);
     if (payload.cwd) params.cwd = String(payload.cwd);
     if (payload.archived === true || payload.archived === false) params.archived = payload.archived;
-    const [result, nav] = await Promise.all([runtime.request('thread/list', params), navigation?.snapshot()]);
+    const nav = await navigation?.snapshot();
+    params.sortKey = nav?.value.chatSort ?? 'updated_at';
+    const firstUnfilteredPage = !params.cursor && !params.searchTerm && !params.cwd && !params.archived;
+    const [result, sidebar] = await Promise.all([
+      runtime.request('thread/list', params),
+      firstUnfilteredPage ? nav?.sidebarThreads?.() : null,
+    ]);
     const raw = Array.isArray(result?.data) ? result.data : [];
+    const listed = [...raw, ...(sidebar ?? []).map(({ thread }) => thread)];
+    for (const thread of listed) {
+      const owned = runtime.owns.get(thread?.id);
+      if (owned?.newThread) delete owned.newThread;
+    }
+    const newThreads = firstUnfilteredPage ? [...runtime.owns.values()].flatMap(owned => owned.newThread ? [owned.newThread] : []) : [];
+    const unlisted = new Set(newThreads.map(thread => thread.id));
+    const sidebarPositions = new Map((sidebar ?? [])
+      .filter(({ sectionPosition }) => sectionPosition != null)
+      .map(({ thread, sectionPosition }) => [thread.id, sectionPosition]));
     const seen = new Set();
     const data = [];
-    for (const thread of raw) {
+    for (const thread of [...newThreads, ...listed]) {
       if (!thread?.id || seen.has(thread.id)) continue;
       seen.add(thread.id);
-      data.push({ ...mapThread(thread), ...(nav?.classify(thread) ?? {}), presence: presenceOf(thread.id) });
+      data.push({
+        ...mapThread(thread), ...(nav?.classify(thread) ?? {}),
+        sectionPosition: sidebarPositions.get(thread.id) ?? null,
+        presence: presenceOf(thread.id),
+        ...(unlisted.has(thread.id) ? { unlisted: true } : {}),
+      });
     }
     return { data, nextCursor: result?.nextCursor ?? null, rawCount: raw.length, ...(nav ? { navigation: nav.value } : {}) };
   }
@@ -62,7 +84,8 @@ export function createHandlers(runtime, hub, store, approvals, stateDir, navigat
       sortDirection: 'desc',
     };
     if (payload.cursor) params.cursor = String(payload.cursor);
-    const result = await runtime.request('thread/turns/list', params, 60_000);
+    const reader = payload.cursor && payload.source === 'shared' && observer ? observer : runtime;
+    const result = await readTurnPage(reader, params, 60_000);
     const turns = Array.isArray(result?.data) ? result.data : [];
     return {
       turns,
@@ -85,8 +108,8 @@ export function createHandlers(runtime, hub, store, approvals, stateDir, navigat
     let pages = 0;
     let truncated = false;
     do {
-      const page = await runtime.request(
-        'thread/turns/list',
+      const page = await readTurnPage(
+        runtime,
         { threadId, limit: 100, itemsView: 'summary', sortDirection: 'desc', ...(cursor ? { cursor } : {}) },
         60_000,
       );
@@ -286,17 +309,32 @@ export function createHandlers(runtime, hub, store, approvals, stateDir, navigat
     return { data: result?.data ?? [] };
   }
 
+  function eventBatch(events, full = false) {
+    const runtimeChanged = events.some(event => event.method === 'runtime/changed');
+    const fullPresence = full || runtimeChanged;
+    const ids = fullPresence
+      ? [...hub.buffers.keys(), ...hub.turnState.keys(), ...runtime.owns.keys()]
+      : events.map(event => event.params?.threadId);
+    const presence = Object.fromEntries([...new Set(ids)].filter(id => id && id !== '(global)').map(id => [id, presenceOf(id)]));
+    return {
+      events, lastSeq: hub.lastSeq, streamId: hub.streamId, presence, fullPresence,
+      ...(full || runtimeChanged || events.some(event => event.method.startsWith('approval/')) ? { pendingApprovals: approvals.snapshot() } : {}),
+      ...(full || runtimeChanged ? { health: runtime.snapshot() } : {}),
+    };
+  }
+
   async function pollEvents(payload) {
     const threadId = payload?.threadId ? String(payload.threadId) : null;
     const timeoutMs = Math.max(0, Math.min(Number(payload?.timeoutMs ?? 15_000) || 0, 30_000));
     let since = Number(payload?.since);
-    if (!Number.isFinite(since) || since < 0 || since > hub.lastSeq) since = 0;
+    const reset = Boolean(payload?.streamId && payload.streamId !== hub.streamId) || since > hub.lastSeq || since > 0 && since < hub.evictedThrough;
+    if (!Number.isFinite(since) || since < 0 || reset) since = 0;
     let events = hub.eventsSince(since, threadId);
-    if (!events.length && timeoutMs > 0) {
+    if (!events.length && !reset && timeoutMs > 0) {
       await hub.waitForEvent(timeoutMs);
       events = hub.eventsSince(since, threadId);
     }
-    return { events, lastSeq: hub.lastSeq, pendingApprovals: approvals.snapshot(), presence: Object.fromEntries([...new Set([...hub.buffers.keys(), ...hub.turnState.keys(), ...runtime.owns.keys()])].filter(id => id !== '(global)').map(id => [id, presenceOf(id)])) };
+    return { ...eventBatch(events, true), reset };
   }
 
   async function presencePayload(payload) {
@@ -345,7 +383,7 @@ export function createHandlers(runtime, hub, store, approvals, stateDir, navigat
     const threadId = result?.thread?.id;
     if (!threadId) throw badRequest('thread/start 未返回线程');
     const settings = threadSettings(result, { approvalsReviewer: 'user' });
-    runtime.owns.set(threadId, { resumedAt: Date.now(), ...settings });
+    runtime.owns.set(threadId, { resumedAt: Date.now(), ...settings, newThread: result.thread });
     store.set(threadId, { resumeSafe: true, owner: 'panel', createdByPanel: true, approvalsReviewer: settings.approvalsReviewer });
     hub.push('presence/changed', { threadId, presence: presenceOf(threadId) });
     return { thread: mapThread(result.thread), settings, presence: presenceOf(threadId) };
@@ -363,6 +401,8 @@ export function createHandlers(runtime, hub, store, approvals, stateDir, navigat
     const threadId = String(payload?.threadId ?? '');
     if (!threadId) throw badRequest('缺少 threadId');
     await runtime.request('thread/archive', { threadId }, 30_000);
+    const owned = runtime.owns.get(threadId);
+    if (owned?.newThread) delete owned.newThread;
     return { threadId, archived: true };
   }
 
@@ -397,6 +437,7 @@ export function createHandlers(runtime, hub, store, approvals, stateDir, navigat
     interrupt: interruptTurn,
     'queue.add': queueAdd,
     'queue.list': queueList,
+    eventBatch,
     events: pollEvents,
     presence: presencePayload,
     reconcile,
