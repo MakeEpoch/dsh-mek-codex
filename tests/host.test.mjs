@@ -159,10 +159,42 @@ test('new and legacy RPC routes reject inherited methods and dispose cleanly', a
         const result = await route.fetch(new Request(`http://localhost/api/${endpoint}`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ type: 'client-request', method: endpoint, rpcId: '1', payload: { method } }) }));
         const body = await result.json();
         assert.equal(body.result.ok, method === 'health');
+        if (method !== 'health') assert.deepEqual(body.result.error.details, {});
       }
     }
   } finally { await cleanup(); }
   assert.equal(routes.size, 0);
+});
+
+test('a new chat has empty history and stays in the list until Codex indexes it', async t => {
+  const { handlers, runtime } = setup(t);
+  const thread = { id: 'new', cwd: '/example/project', projectId: 'project-a' };
+  let started = false, indexed = false;
+  runtime.request = async (method, params) => {
+    if (method === 'thread/start' || method === 'thread/read') return { thread };
+    if (method === 'thread/list') {
+      assert.equal(params.sortKey, 'updated_at');
+      return { data: indexed ? [thread] : [] };
+    }
+    if (method === 'turn/start') {
+      started = true;
+      return { turn: { id: 'first' } };
+    }
+    assert.equal(method, 'thread/turns/list');
+    if (indexed) return { data: [{ id: 'first' }] };
+    if (started) throw Object.assign(new Error('list_turns is not supported yet'), { code: -32601 });
+    throw Object.assign(new Error('thread/turns/list is unavailable before first user message'), { code: -32600 });
+  };
+  await handlers.start({ cwd: thread.cwd });
+  assert.equal((await handlers.list({})).data[0].unlisted, true);
+  assert.deepEqual((await handlers.turns({ threadId: thread.id })).turns, []);
+  assert.equal((await handlers.read({ threadId: thread.id })).turnCount, 0);
+  await assert.rejects(handlers.turns({ threadId: thread.id, cursor: 'invalid' }), { code: -32600 });
+  assert.equal((await handlers.send({ threadId: thread.id, text: 'First message' })).turnId, 'first');
+  assert.deepEqual((await handlers.turns({ threadId: thread.id })).turns, []);
+  indexed = true;
+  assert.deepEqual((await handlers.turns({ threadId: thread.id })).turns, [{ id: 'first' }]);
+  assert.equal((await handlers.list({})).data[0].unlisted, undefined);
 });
 
 test('event replay after release cannot restore obsolete ownership', async t => {

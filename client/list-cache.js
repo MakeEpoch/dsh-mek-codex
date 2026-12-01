@@ -6,18 +6,20 @@ const MAX_THREADS = 100;
 const string = value => typeof value === 'string' ? value : null;
 const number = value => Number.isFinite(value) ? value : null;
 const section = value => string(value?.id) ? { id: value.id, name: string(value.name) } : null;
+const sortKeys = value => Array.isArray(value) ? value.filter(key => typeof key === 'string').slice(0, 500) : [];
 
 function metadata(items) {
   const seen = new Set();
   return (Array.isArray(items) ? items : []).filter(item => {
-    if (!string(item?.id) || seen.has(item.id)) return false;
+    if (!string(item?.id) || item.unlisted || seen.has(item.id)) return false;
     seen.add(item.id);
     return true;
-  }).slice(0, MAX_THREADS).map(item => ({
+  }).sort((a, b) => Number(Boolean(b.pinned || b.section)) - Number(Boolean(a.pinned || a.section)))
+    .slice(0, MAX_THREADS).map(item => ({
     id: item.id, title: string(item.title) || '(无标题)', cwd: string(item.cwd) || '',
-    updatedAt: number(item.updatedAt), sourceKind: string(item.sourceKind) || 'unknown',
+    updatedAt: number(item.updatedAt), createdAt: number(item.createdAt), recencyAt: number(item.recencyAt), sourceKind: string(item.sourceKind) || 'unknown',
     projectId: string(item.projectId), projectName: string(item.projectName), projectMembership: string(item.projectMembership),
-    pinned: item.pinned === true, section: section(item.section),
+    pinned: item.pinned === true, section: section(item.section), sectionPosition: number(item.sectionPosition),
   }));
 }
 
@@ -28,8 +30,12 @@ function navigationMetadata(value) {
       id: project.id, nativeId: string(project.nativeId), name: string(project.name) || project.id,
       roots: (Array.isArray(project.roots) ? project.roots : []).filter(path => typeof path === 'string').slice(0, 50),
       pinned: project.pinned === true, pinnedOrder: number(project.pinnedOrder), sectionId: string(project.sectionId), order: number(project.order),
+      expanded: typeof project.expanded === 'boolean' ? project.expanded : null, threadOrder: sortKeys(project.threadOrder),
     })),
-    sections: value.sections.map(section).filter(Boolean).slice(0, 100),
+    sections: value.sections.filter(entry => section(entry)).slice(0, 100).map(entry => ({
+      ...section(entry), collapsed: entry.collapsed === true, items: sortKeys(entry.items),
+    })),
+    pinnedItems: sortKeys(value.pinnedItems), pinThreadOrder: sortKeys(value.pinThreadOrder), chatSort: string(value.chatSort),
     selectedProjectId: string(value.selectedProjectId),
   };
 }

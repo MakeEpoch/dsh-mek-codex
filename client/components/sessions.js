@@ -7,34 +7,44 @@ const GROUP_HEIGHT = 36;
 const SECTION_HEIGHT = 28;
 const THREAD_HEIGHT = 32;
 
-export function ThreadRow({ thread, selected, presence, occupied, onSelect }) {
+export function ThreadRow({ thread, selected, presence, running, occupied, onSelect, standalone }) {
   return h('button', {
-    type: 'button', className: `cp-thread${selected ? ' selected' : ''}`, onClick: () => onSelect(thread.id),
+    type: 'button', className: `cp-thread${standalone ? ' cp-thread-standalone' : ''}${selected ? ' selected' : ''}`, onClick: () => onSelect(thread.id),
     'aria-current': selected ? 'page' : undefined,
     title: `${thread.title}\n${thread.cwd} · ${sourceLabel(thread.sourceKind)} · ${formatTime(thread.updatedAt)}${occupied ? ' · 可能被其他客户端使用' : ''}`,
   }, h('span', { className: 'cp-thread-title' }, thread.title),
-    presence?.running ? h('span', { className: 'cp-spinner', role: 'status', 'aria-label': '运行中' }) : occupied ? h('span', { className: 'cp-occupied-dot', title: '可能被其他客户端使用' }) : null);
+    presence?.running || running ? h('span', { className: 'cp-spinner', role: 'status', 'aria-label': '运行中', title: '进行中' }) : occupied ? h('span', { className: 'cp-occupied-dot', title: '可能被其他客户端使用' }) : null);
 }
 
-export function SessionRows({ rows, selectedId, presenceOf, occupiedOf, onSelect, hasMore, loadingMore, onLoadMore, resetKey }) {
+export function SessionRows({ rows, selectedId, presenceOf, runningOf, occupiedOf, onSelect, onNewInProject, canCreate, hasMore, loadingMore, onLoadMore, resetKey }) {
   const [folded, setFolded] = useState({});
   const [expanded, setExpanded] = useState({});
   const visibleRows = useMemo(() => {
-    const visible = []; let group; let count = 0;
+    const visible = []; let sectionFolded = false; let group; let count = 0;
     for (const row of rows) {
-      if (row.kind === 'section') { visible.push(row); group = null; continue; }
+      if (row.kind === 'section') {
+        visible.push(row);
+        sectionFolded = row.collapsible && (folded[row.cwd] ?? row.defaultCollapsed);
+        group = null;
+        continue;
+      }
+      if (sectionFolded) continue;
       if (row.kind === 'group') {
         group = row; count = 0; visible.push(row);
         if (!(folded[row.cwd] ?? row.defaultCollapsed) && !row.count) visible.push({ kind: 'empty', cwd: row.cwd });
         continue;
       }
+      if (row.standalone) { visible.push(row); group = null; continue; }
       if (folded[group?.cwd] ?? group?.defaultCollapsed) continue;
       count++;
       if (count <= 5 || expanded[group?.cwd] || resetKey.split('|')[0]) visible.push(row);
-      else if (count === 6) visible.push({ kind: 'more', cwd: group.cwd, count: group.count - 5 });
+      else {
+        if (count === 6) visible.push({ kind: 'more', cwd: group.cwd, count: group.count - 5 });
+        if (row.thread.id === selectedId) visible.push(row);
+      }
     }
     return visible;
-  }, [rows, folded, expanded, resetKey, hasMore]);
+  }, [rows, folded, expanded, resetKey, selectedId]);
   const containerRef = useRef(null);
   const [scrollTop, setScrollTop] = useState(0);
   const [viewport, setViewport] = useState(480);
@@ -90,19 +100,31 @@ export function SessionRows({ rows, selectedId, presenceOf, occupiedOf, onSelect
         h(
           'div',
           { key: row.kind === 'thread' ? `t:${row.thread.id}` : `${row.kind}:${row.cwd}`, className: 'cp-list-row', style: { top, height } },
-          row.kind === 'section' ? h('div', { className: 'cp-nav-section' }, row.label)
+          row.kind === 'section'
+            ? row.collapsible
+              ? h('button', { type: 'button', className: 'cp-nav-section cp-nav-section-toggle', 'aria-expanded': !(folded[row.cwd] ?? row.defaultCollapsed), onClick: () => setFolded(previous => ({ ...previous, [row.cwd]: !(previous[row.cwd] ?? row.defaultCollapsed) })) },
+                  row.label, h(Icon, { name: 'chevron', size: 12, className: (folded[row.cwd] ?? row.defaultCollapsed) ? '' : 'cp-rotated' }))
+              : h('div', { className: 'cp-nav-section' }, row.label)
             : row.kind === 'empty' ? h('div', { className: 'cp-project-empty' }, hasMore ? '继续加载历史聊天以查看' : '暂无匹配的聊天')
             : row.kind === 'group'
-            ? h('button', { className: 'cp-group', title: row.roots?.join('\n') || row.label, 'aria-expanded': !(folded[row.cwd] ?? row.defaultCollapsed), onClick: () => setFolded(previous => ({ ...previous, [row.cwd]: !(previous[row.cwd] ?? row.defaultCollapsed) })) },
-                h(Icon, { name: row.groupType === 'project' ? 'folder' : 'command', size: 16 }), h('span', { className: 'cp-group-name' }, row.label), h(Icon, { name: 'chevron', size: 12, className: (folded[row.cwd] ?? row.defaultCollapsed) ? '' : 'cp-rotated' }))
+            ? h('div', { className: 'cp-group-row' },
+                h('button', { type: 'button', className: 'cp-group', title: row.roots?.join('\n') || row.label, 'aria-expanded': !(folded[row.cwd] ?? row.defaultCollapsed), onClick: () => setFolded(previous => ({ ...previous, [row.cwd]: !(previous[row.cwd] ?? row.defaultCollapsed) })) },
+                  h(Icon, { name: 'folder', size: 16 }), h('span', { className: 'cp-group-name' }, row.label), h(Icon, { name: 'chevron', size: 12, className: (folded[row.cwd] ?? row.defaultCollapsed) ? '' : 'cp-rotated' })),
+                row.nativeId ? h('button', { type: 'button', className: 'cp-icon-btn cp-project-create', disabled: !canCreate,
+                  title: `在 ${row.label} 中新建聊天`, 'aria-label': `在 ${row.label} 中新建聊天`, onClick: () => {
+                    setFolded(previous => ({ ...previous, [row.cwd]: false }));
+                    onNewInProject(row.projectId);
+                  } }, h(Icon, { name: 'edit', size: 15 })) : null)
             : row.kind === 'more'
               ? h('button', { className: 'cp-show-more', onClick: () => setExpanded(previous => ({ ...previous, [row.cwd]: true })) }, `展开显示 · ${row.count}`)
             : h(ThreadRow, {
                 thread: row.thread,
                 selected: row.thread.id === selectedId,
                 presence: presenceOf(row.thread.id) ?? row.thread.presence,
+                running: runningOf?.(row.thread),
                 occupied: occupiedOf(row.thread.id),
                 onSelect,
+                standalone: row.standalone,
               }),
         ),
       ),

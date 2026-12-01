@@ -1,8 +1,9 @@
 import { homedir } from 'node:os';
 import { join } from 'node:path';
-import { PLUGIN_NAME, ENDPOINT, LEGACY_ENDPOINT, STATE_DIRECTORY } from '../shared/identity.js';
+import { PLUGIN_NAME, ENDPOINT, LEGACY_ENDPOINT, STATE_DIRECTORY, CODEX_EVENTS_TOPIC } from '../shared/identity.js';
 import { MAX_BODY_BYTES } from './constants.js';
 import { EventHub } from './events.js';
+import { createEventStream, subscribeEventBatches } from './event-stream.js';
 import { StateStore } from './state.js';
 import { CodexRuntime } from './runtime.js';
 import { createApprovals } from './approvals.js';
@@ -10,6 +11,8 @@ import { createNavigation } from './navigation.js';
 import { createHandlers } from './handlers.js';
 import { ReadOnlyObserver } from './observer.js';
 import { createThreadSync } from './sync.js';
+import { createThreadFeed } from './thread-feed.js';
+import { THREAD_TOPIC, topicThreadId } from '../shared/thread-events.js';
 import { createFiles } from './files.js';
 export const name = PLUGIN_NAME;
 export const inject = ['connection'];
@@ -36,9 +39,33 @@ export function apply(ctx, config = {}) {
   const approvals = createApprovals(runtime, hub);
   runtime.approvals = approvals;
 
-  const handlers = createHandlers(runtime, hub, store, approvals, stateDir, createNavigation(runtime, config));
   const observer = new ReadOnlyObserver(config);
+  const { eventBatch, ...handlers } = createHandlers(runtime, hub, store, approvals, stateDir, createNavigation(runtime, config), observer);
+  const eventStream = createEventStream(hub, eventBatch);
+  const stopActivity = observer.subscribe((method, params) => {
+    if (method === 'observer/disconnected') hub.push('observer/disconnected');
+    else if (params?.threadId && ['thread/status/changed', 'turn/started', 'turn/completed'].includes(method)) {
+      const running = method === 'thread/status/changed' ? params.status?.type === 'active' : method === 'turn/started';
+      hub.push('observer/activity', { threadId: params.threadId, running });
+    }
+  });
   handlers.sync = createThreadSync(runtime, hub, observer);
+  const threadFeed = createThreadFeed(handlers.sync.read, hub, observer);
+  handlers['thread.catchup'] = threadFeed.recover;
+  ctx.inject?.(['mekEvents'], scope => {
+    const events = scope.get('mekEvents');
+    if (events?.version !== 1) return;
+    scope.effect(() => events.register(CODEX_EVENTS_TOPIC, (output, { signal }) => {
+      if (signal.aborted) return;
+      void observer.connect().catch(() => {});
+      output.snapshot('ready', {});
+      return subscribeEventBatches(hub, eventBatch, batch => output.emit('batch', batch));
+    }), 'codex-panel: shared MEK event topic');
+    if (typeof events.registerFamily === 'function') scope.effect(() => events.registerFamily(THREAD_TOPIC, (output, { topic, signal }) => {
+      const threadId = topicThreadId(topic);
+      if (threadId && !signal.aborted) return threadFeed.follow(threadId, output);
+    }), 'codex-panel: shared thread topics');
+  });
   const files = createFiles(runtime, stateDir, config);
   handlers['file.preview'] = files.preview;
 
@@ -67,12 +94,12 @@ export function apply(ctx, config = {}) {
         const handler = Object.hasOwn(handlers, message.payload.method) ? handlers[message.payload.method] : null;
         let result;
         if (!handler) {
-          result = { ok: false, error: { code: 'unknown-method', message: `未知方法：${message.payload.method}` } };
+          result = { ok: false, error: { code: 'unknown-method', message: `未知方法：${message.payload.method}`, details: {} } };
         } else {
           try {
             result = { ok: true, value: await handler(message.payload.payload ?? {}) };
           } catch (error) {
-            result = { ok: false, error: { code: error?.code ?? 'execution-failed', message: String(error?.message ?? error) } };
+            result = { ok: false, error: { code: String(error?.code ?? 'execution-failed'), message: String(error?.message ?? error), details: {} } };
           }
         }
         return Response.json({ type: 'server-response', rpcId: message.rpcId, result });
@@ -84,13 +111,17 @@ export function apply(ctx, config = {}) {
     void runtime.start();
     const disposeRpcs = [ENDPOINT, LEGACY_ENDPOINT].map(registerRpc);
     disposeRpcs.push(ctx.connection.fetch.register({ path: `/api/${ENDPOINT}/file`, methods: ['GET', 'HEAD'], fetch: files.fetch }));
+    disposeRpcs.push(ctx.connection.fetch.register({ path: `/api/${ENDPOINT}/events`, methods: ['GET'], fetch: eventStream.fetch }));
     return async () => {
+      eventStream.close();
+      threadFeed.close();
       try {
         for (const dispose of disposeRpcs) await dispose?.();
       } catch {
         /* route already gone */
       }
       observer.close();
+      stopActivity();
       await runtime.stop();
     };
   }, 'codex-panel: host');

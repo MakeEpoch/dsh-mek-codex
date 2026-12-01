@@ -41,7 +41,14 @@ export function useSessionList({ client, connected, query, cwd, archived, setPre
         const data = Array.isArray(result.data) ? result.data : [];
         setState(previous => {
           const map = new Map((reset ? [] : previous.items).map(thread => [thread.id, thread]));
-          for (const thread of data) if (thread?.id) map.set(thread.id, thread);
+          for (const thread of data) {
+            if (!thread?.id) continue;
+            const existing = map.get(thread.id);
+            const sameSection = existing?.section?.id === thread.section?.id && existing?.pinned === thread.pinned;
+            map.set(thread.id, thread.sectionPosition == null && sameSection && existing?.sectionPosition != null
+              ? { ...thread, sectionPosition: existing.sectionPosition }
+              : thread);
+          }
           return { ...previous, key, items: [...map.values()], navigation: result.navigation ?? previous.navigation,
             cursor: result.nextCursor ?? null, loading: false, updating: false, loadingMore: false, error: '', stale: false, ready: true };
         });

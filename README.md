@@ -43,10 +43,10 @@ MakeEpoch 的 DSH Codex 集成插件。在 DSH 中浏览 Codex 会话、查看�
 从 [Releases](https://github.com/MakeEpoch/dsh-mek-codex/releases) 下载发行包，然后执行：
 
 ```sh
-dsh plugin --profile web add -w ./dsh-mek-codex-0.2.6.tgz --ignore-scripts
+dsh plugin --profile web add -w ./dsh-mek-events-0.1.1.tgz ./dsh-mek-codex-0.2.7.tgz --ignore-scripts
 ```
 
-也可在仓库内构建和打包，再安装生成的 `.tgz`：
+`dsh-mek-events` 安装包从 [DSH 插件生态发行页](https://github.com/MakeEpoch/dsh-plugins/releases) 获取。也可在仓库内构建 Codex 安装包：
 
 ```sh
 npm ci
@@ -62,7 +62,7 @@ npm pack
 
 ```sh
 dsh plugin --profile web remove dsh-codex-panel
-dsh plugin --profile web add -w ./dsh-mek-codex-0.2.6.tgz --ignore-scripts
+dsh plugin --profile web add -w ./dsh-mek-codex-0.2.7.tgz --ignore-scripts
 ```
 
 新版保留 `codex-panel` 配置行和面板 ID，继续使用 `$DSH_HOME/codex-panel/state.json`（未设 DSH_HOME 时为 `~/.dsh/codex-panel/state.json`），并兼容旧 RPC 路径。自定义的 `stateDir`、`codexBin` 配置应原样保留。
@@ -75,7 +75,8 @@ host/
   transport.js     stdio JSON-RPC 传输
   runtime.js       app-server 进程、握手、串行启动/停止/重启
   approvals.js     审批队列、决定校验、超时与断线拒绝
-  events.js        事件缓冲、长轮询与线程状态
+  events.js        事件缓冲、订阅与线程状态
+  event-stream.js  SSE 推送、断线补发与心跳
   state.js         发送安全状态的原子文件替换
   handlers.js      会话、发送、核对、图片等业务 RPC
   navigation.js    原生项目与桌面导航元数据的只读适配
@@ -112,7 +113,11 @@ Host 不依赖浏览器模块；Client 不访问文件系统或直接启动 Code
 
 业务方法包括 `health`、`restart`、`release.all`、`list`、`turns`、`read`、`start`、`rename`、`archive`、`unarchive`、`remove`、`resume`、`release`、`send`、`steer`、`interrupt`、`queue.add`、`queue.list`、`settings`、`models`、`events`、`presence`、`reconcile`、`approval.decide`、`upload.image`。契约实现见 `host/handlers.js`。
 
-项目与聊天导航使用本机 `CODEX_HOME`（默认 `~/.codex`）中的元数据；仅兼容读取 `.codex-global-state.json` 的导航字段，可用 `globalStateFile` 指定文件。不会写入此文件或按 cwd 推断归属。
+同一 Web profile 启用 `dsh-mek-events` 时，Codex 面板订阅 `codex.events`，与 Bot、WechatPad 共用 `/api/mek/events`。回复增量、审批和运行状态走该主题，首次订阅和重连按事件游标补读。
+
+公共事件插件支持主题族时，当前只读会话订阅 `codex.thread.*`，通过共享 SSE 接收首屏和变化，按需请求较早历史。只有检测到序号缺口时，才调用 `thread.catchup` 补齐。列表显示 Host 已核实的进行中状态。独立安装或使用旧版公共事件插件时，保留独立 SSE 和只读会话定时同步。详见 [会话同步](docs/conversation-sync.md)。
+
+项目与聊天导航优先只读本机 `CODEX_HOME`（默认 `~/.codex`）中 `.codex-global-state.sqlite` 的导航字段，并兼容旧版 `.codex-global-state.json`。可用 `globalStateFile` 指定 JSON 文件。
 
 配置项：`codexBin` 指定可执行文件（其次读取 `CODEX_BIN`，默认 `codex`）；`stateDir` 指定状态文件与上传目录。状态目录含草稿文本和图片，应按私人会话数据管理。
 

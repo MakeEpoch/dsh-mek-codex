@@ -34,6 +34,7 @@ export function mapThread(thread) {
     sourceKind: normalizeSource(thread?.source),
     updatedAt: thread?.updatedAt ?? thread?.recencyAt ?? thread?.createdAt ?? null,
     createdAt: thread?.createdAt ?? null,
+    recencyAt: thread?.recencyAt ?? null,
     status: thread?.status?.type ?? 'unknown',
   };
 }

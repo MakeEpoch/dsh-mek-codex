@@ -6,7 +6,7 @@ export function mergeRecentTurns(previous, incoming) {
   return [...map.values()];
 }
 
-export function useConversationSync({ client, threadId, enabled, owned, onSnapshot, intervalMs = 3000 }) {
+export function useConversationSync({ client, threadId, enabled, owned, onSnapshot, intervalMs = 3000, eventDriven, completedTurnId }) {
   const callback = useRef(onSnapshot);
   callback.current = onSnapshot;
   const [state, setState] = useState({ observation: null, error: '', requestedAt: 0 });
@@ -31,7 +31,7 @@ export function useConversationSync({ client, threadId, enabled, owned, onSnapsh
         if (!stopped) { failures++; setState(previous => ({ ...previous, observation: null, error: error.message || String(error) })); }
       } finally {
         pending = false;
-        if (!stopped) timer = setTimeout(poll, Math.min(15000, intervalMs * (failures + 1)));
+        if (!stopped && (!eventDriven || failures)) timer = setTimeout(poll, Math.min(15000, intervalMs * (failures + 1)));
       }
     };
     const focus = () => { if (document.visibilityState !== 'hidden') void poll(); };
@@ -39,6 +39,6 @@ export function useConversationSync({ client, threadId, enabled, owned, onSnapsh
     window.addEventListener('focus', focus);
     document.addEventListener('visibilitychange', focus);
     return () => { stopped = true; controller.abort(); clearTimeout(timer); window.removeEventListener('focus', focus); document.removeEventListener('visibilitychange', focus); };
-  }, [client, threadId, enabled, owned, intervalMs]);
+  }, [client, threadId, enabled, owned, intervalMs, eventDriven, completedTurnId]);
   return state;
 }

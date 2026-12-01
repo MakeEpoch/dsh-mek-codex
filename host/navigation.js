@@ -1,31 +1,66 @@
-import { readFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { homedir } from 'node:os';
+import { PROJECT_EXPANDED_PREFIX, readDesktopState } from './desktop-state.js';
+
+const PINNED_SECTION = 'Pinned';
+const strings = value => Array.isArray(value) ? value.filter(item => typeof item === 'string') : [];
 
 // Read-only projection of Codex navigation. Only registered projects are projects;
 // execution directories and similar names never establish project membership.
 export function desktopNavigation(state = {}, codexHome = join(homedir(), '.codex')) {
-  const hostMap = state['app-server-project-id-by-legacy-project-id-by-host']?.[`local:${resolve(codexHome)}`] ?? {};
+  const host = `local:${resolve(codexHome)}`;
+  const hostMap = state['app-server-project-id-by-legacy-project-id-by-host']?.[host] ?? {};
   const projectId = id => typeof id === 'string' ? hostMap[id] ?? id : null;
-  const atom = state['electron-persisted-atom-state'] ?? {};
-  const pinned = new Set((state['pinned-project-ids'] ?? []).map(projectId));
-  const pinnedThreads = new Set(state['pinned-thread-ids'] ?? []);
-  const projectless = new Set(state['projectless-thread-ids'] ?? []);
-  const order = (atom['unified-sidebar-project-order-v1'] ?? state['project-order'] ?? []).map(key => projectId(key.replace(/^codex:project:/, '')));
-  const accounts = Object.values(atom['sidebar-custom-sections-v3'] ?? {});
+  const owner = state['electron-renderer-content-owner'];
+  const ownerValue = key => (owner && state[`electron-owner-value:${key}:${owner}`]) ?? state[key];
+  const atom = { ...state['electron-persisted-atom-state'], ...state[`electron-owner-atoms:${owner}`] };
+  const normalizeKey = key => {
+    if (key.startsWith('codex:project:')) return `project:${projectId(key.slice('codex:project:'.length))}`;
+    if (key.startsWith('codex:thread:local:')) return `thread:${key.slice('codex:thread:local:'.length)}`;
+    return null;
+  };
+  const pinned = new Set(strings(state['pinned-project-ids']).map(projectId));
+  const pinnedThreads = new Set(strings(state['pinned-thread-ids']));
+  const migratedPins = new Set(strings(ownerValue('app-server-migrated-pinned-thread-ids-by-host')?.[host]));
+  const pinnedItems = strings(atom['unified-sidebar-pinned-order-v1']).map(normalizeKey).filter(Boolean);
+  const nativePinOrder = strings(atom['app-server-pinned-thread-order-v1']);
+  const projectless = new Set(strings(state['projectless-thread-ids']));
+  const order = Array.isArray(atom['unified-sidebar-project-order-v1'])
+    ? strings(atom['unified-sidebar-project-order-v1']).map(normalizeKey).filter(key => key?.startsWith('project:')).map(key => key.slice('project:'.length))
+    : strings(state['project-order']).map(projectId);
+  const expanded = Object.fromEntries(Object.entries(atom)
+    .filter(([key, value]) => key.startsWith(PROJECT_EXPANDED_PREFIX) && typeof value === 'boolean')
+    .map(([key, value]) => [projectId(key.slice(PROJECT_EXPANDED_PREFIX.length)), value]));
+  const projectThreadOrders = Object.fromEntries(Object.entries(state['sidebar-project-thread-orders'] ?? {})
+    .map(([id, value]) => [projectId(id), strings(value?.threadIds)]));
+  const accounts = atom['sidebar-custom-sections-v3'] ?? {};
   // Never combine two accounts' sidebar layouts when the active one is unknown.
-  const layout = accounts.length === 1 ? accounts[0] : null;
-  const sections = (layout?.sections ?? []).map(section => ({
-    id: section.hostSectionIds?.local ?? `desktop:${section.id}`,
-    name: section.name,
-    projectIds: (section.itemKeys ?? []).filter(key => key.startsWith('codex:project:')).map(key => projectId(key.slice('codex:project:'.length))),
-  }));
+  const layouts = Object.values(accounts);
+  const layout = accounts[owner] ?? (layouts.length === 1 ? layouts[0] : null);
+  const sectionOrder = new Set(strings(layout?.sectionOrder));
+  const collapsedSections = new Set(strings(layout?.collapsedSectionIds));
+  const sectionsByKey = new Map((layout?.sections ?? []).filter(section => typeof section?.id === 'string')
+    .map(section => [`custom:${section.id}`, {
+      id: section.hostSectionIds?.local ?? `desktop:${section.id}`,
+      name: section.name,
+      items: strings(section.itemKeys).map(normalizeKey).filter(Boolean),
+      collapsed: collapsedSections.has(section.id),
+    }]));
+  const sections = [...new Set([...sectionOrder, ...sectionsByKey.keys()])].map(key => sectionsByKey.get(key)).filter(Boolean);
   const projects = Object.values(state['local-projects'] ?? {}).filter(project => project && typeof project.id === 'string').map(project => ({
     id: projectId(project.id), nativeId: hostMap[project.id] ?? null,
     name: project.name || project.id, roots: Array.isArray(project.rootPaths) ? project.rootPaths.filter(path => typeof path === 'string') : [],
   }));
   const assignments = Object.fromEntries(Object.entries(state['thread-project-assignments'] ?? {}).filter(([, value]) => value?.projectKind === 'local' && typeof value.projectId === 'string').map(([id, value]) => [id, projectId(value.projectId)]));
-  return { projects, sections, pinned, pinnedThreads, projectless, assignments, order, projectsMigrated: state['app-server-projects-migration-by-host']?.[`local:${resolve(codexHome)}`]?.projectsMigrated === true, selectedProjectId: projectId(state['selected-project']?.projectId) };
+  const sortMode = atom['flat-project-sidebar-preferences-v1']?.chatSortMode;
+  const chatSort = ['created_at', 'recency_at'].includes(sortMode) ? sortMode : 'updated_at';
+  return {
+    projects, sections, pinned, pinnedThreads, migratedPins, pinnedItems, nativePinOrder, projectless, assignments, order,
+    expanded, projectThreadOrders, chatSort,
+    sectionsMigrated: strings(layout?.appServerMigratedHostIds).includes('local'),
+    projectsMigrated: ownerValue('app-server-projects-migration-by-host')?.[host]?.projectsMigrated === true,
+    selectedProjectId: projectId(ownerValue('selected-project')?.projectId),
+  };
 }
 
 export function mergeNavigation(nativeProjects, nativeSections, desktop) {
@@ -33,44 +68,57 @@ export function mergeNavigation(nativeProjects, nativeSections, desktop) {
   for (const project of nativeProjects ?? []) {
     projects.set(project.id, { id: project.id, nativeId: project.id, name: project.name, roots: (project.roots ?? []).map(root => typeof root === 'string' ? root : root.path).filter(Boolean) });
   }
-  const sections = new Map(nativeSections.map(section => [section.id, { id: section.id, name: section.name, projectIds: [] }]));
-  for (const section of desktop.sections) sections.set(section.id, { ...sections.get(section.id), ...section });
+  const sections = new Map(desktop.sections.map(section => [section.id, section]));
+  for (const { id, name } of nativeSections) {
+    if (name !== PINNED_SECTION) sections.set(id, { ...sections.get(id), id, name });
+  }
+  const pinnedProjectOrder = [...desktop.pinned];
+  const projectOrder = new Map(desktop.order.map((id, index) => [id, index]));
+  const projectSections = new Map();
+  for (const section of desktop.sections) {
+    for (const key of section.items) {
+      if (key.startsWith('project:')) projectSections.set(key.slice('project:'.length), section.id);
+    }
+  }
   const list = [...projects.values()].map((project, index) => ({ ...project,
     pinned: desktop.pinned.has(project.id),
-    pinnedOrder: [...desktop.pinned].indexOf(project.id),
-    sectionId: desktop.sections.find(section => section.projectIds.includes(project.id))?.id ?? null,
-    order: desktop.order.includes(project.id) ? desktop.order.indexOf(project.id) : desktop.order.length + index,
+    pinnedOrder: pinnedProjectOrder.indexOf(project.id),
+    sectionId: projectSections.get(project.id) ?? null,
+    expanded: desktop.expanded[project.id],
+    threadOrder: desktop.projectThreadOrders[project.id],
+    order: projectOrder.get(project.id) ?? desktop.order.length + index,
   })).sort((a, b) => a.order - b.order);
-  return { projects: list, sections: [...sections.values()].filter(section => section.name !== 'Pinned'), selectedProjectId: desktop.selectedProjectId };
+  return {
+    projects: list, sections: [...sections.values()], pinnedItems: desktop.pinnedItems,
+    pinThreadOrder: [...new Set([...desktop.nativePinOrder, ...desktop.pinnedThreads])],
+    chatSort: desktop.chatSort, selectedProjectId: desktop.selectedProjectId,
+  };
 }
 
-export function classifyThread(thread, snapshot, desktop) {
+export function classifyThread(thread, snapshot, desktop, nativeSectionsAvailable = false) {
   const explicit = typeof thread.projectId === 'string' ? thread.projectId : null;
   const id = explicit ?? (desktop.projectless.has(thread.id) ? null : desktop.assignments[thread.id] ?? null);
   const project = snapshot.projects.find(project => project.id === id);
-  const pinned = desktop.pinnedThreads.has(thread.id) || thread.section?.name === 'Pinned';
+  const pinned = thread.section?.name === PINNED_SECTION
+    || (desktop.pinnedThreads.has(thread.id) && !(nativeSectionsAvailable && desktop.migratedPins.has(thread.id)));
+  const savedSection = !thread.section && !(nativeSectionsAvailable && desktop.sectionsMigrated)
+    && snapshot.sections.find(section => section.items?.includes(`thread:${thread.id}`));
+  const section = thread.section || savedSection;
   return {
     projectId: id,
     projectName: project?.name ?? null,
     projectMembership: explicit ? 'app-server' : desktop.projectless.has(thread.id) ? 'projectless' : desktop.assignments[thread.id] ? 'desktop' : 'unknown',
     pinned,
-    section: pinned ? null : (thread.section ? { id: thread.section.id, name: thread.section.name } : null),
+    section: !pinned && section ? { id: section.id, name: section.name } : null,
   };
 }
 
 export function createNavigation(runtime, config = {}) {
   const codexHome = process.env.CODEX_HOME || join(homedir(), '.codex');
-  const file = config.globalStateFile ?? join(codexHome, '.codex-global-state.json');
   let cached; let expires = 0; let loading;
   async function load() {
-    const warnings = []; let state = {};
-    try {
-      const text = await readFile(file, 'utf8');
-      if (Buffer.byteLength(text) > 16 * 1024 * 1024) throw new Error('too-large');
-      state = JSON.parse(text);
-      if (!state || typeof state !== 'object' || Array.isArray(state)) throw new Error('invalid-state');
-    } catch (error) { if (error.code !== 'ENOENT') warnings.push('桌面导航元数据暂不可读，保留未知归属'); }
-    const desktop = desktopNavigation(state, codexHome);
+    const warnings = [];
+    const desktop = desktopNavigation(await readDesktopState(codexHome, config.globalStateFile, warnings), codexHome);
     async function pages(method) {
       const data = []; let cursor;
       for (let page = 0; page < 20; page++) {
@@ -84,10 +132,43 @@ export function createNavigation(runtime, config = {}) {
     const [projects, sections] = await Promise.allSettled([pages('project/list'), pages('threadSection/list')]);
     const nativeProjects = projects.status === 'fulfilled' ? projects.value : null;
     const nativeSections = sections.status === 'fulfilled' ? sections.value : [];
-    if (projects.status === 'rejected' && !desktop.projects.length) warnings.push('项目目录不可用，聊天暂列在其他聊天中');
+    if (projects.status === 'rejected' && !desktop.projects.length) warnings.push('项目目录不可用，聊天暂列在最近中');
     const value = { ...mergeNavigation(nativeProjects, nativeSections, desktop), warnings, available: projects.status === 'fulfilled' || desktop.projects.length > 0, source: projects.status === 'fulfilled' ? 'app-server+desktop' : 'desktop' };
-    return { value, classify: thread => classifyThread(thread, value, desktop) };
+    const classify = thread => classifyThread(thread, value, desktop, sections.status === 'fulfilled');
+    let sidebarThreads;
+    return {
+      value, classify,
+      // The recent page can omit older pins and section members. Fetch them independently
+      // and retain the server's section order without moving the recent-page cursor.
+      sidebarThreads: () => sidebarThreads ??= loadSidebarThreads(nativeSections, desktop, classify),
+    };
   }
+
+  async function loadSidebarThreads(nativeSections, desktop, classify) {
+    const savedIds = new Set([
+      ...desktop.pinnedThreads,
+      ...desktop.sections.flatMap(section => section.items.filter(key => key.startsWith('thread:')).map(key => key.slice('thread:'.length))),
+    ]);
+    const legacyIds = [...savedIds].filter(id => {
+      const membership = classify({ id });
+      return membership.pinned || membership.section;
+    });
+    const requests = nativeSections.map(section => ({
+      section, params: { sectionId: section.id, sortKey: 'section_position', sortDirection: 'asc' },
+    }));
+    for (let start = 0; start < legacyIds.length; start += 100) {
+      requests.push({ params: { includedThreadIds: legacyIds.slice(start, start + 100) } });
+    }
+    const results = await Promise.allSettled(requests.map(async ({ section, params }) => {
+      const result = await runtime.request('thread/list', { ...params, archived: false, limit: 100, useStateDbOnly: true });
+      return (Array.isArray(result?.data) ? result.data : []).filter(thread => thread?.id && (section
+        ? thread.section?.id === section.id
+        : params.includedThreadIds.includes(thread.id)))
+        .map((thread, index) => ({ thread, sectionPosition: section ? index : null }));
+    }));
+    return results.flatMap(result => result.status === 'fulfilled' ? result.value : []);
+  }
+
   return {
     async snapshot() {
       if (cached && Date.now() < expires) return cached;

@@ -9,10 +9,12 @@ import { Icon } from './components/icon.js';
 import { FilePreview } from './components/file-preview.js';
 import { FileContext } from './file-context.js';
 import { useConversationSync, mergeRecentTurns } from './hooks/use-conversation-sync.js';
+import { useSharedThread } from './hooks/use-shared-thread.js';
+import { threadTopic } from '../shared/thread-events.js';
 import { sendWarning } from './send-state.js';
 const h = React.createElement;
 
-export function Conversation({ client, threadId, connected, occupied, runtime, live, approvals = [], models = [], notices = [], onResume, onRelease, onSend, onSteer, onInterrupt, onQueue, onQueueList, onRefreshReconcile, onDismissNotice, onDecide, onApplySettings, onRename, onArchive, onUnarchive, onDelete, archivedView, onToggleSidebar, onNewThread, draftSnapshot, onDraftChange, globalBusy }) {
+export function Conversation({ client, threadId, connected, streaming, sharedEvents, onObservation, occupied, runtime, live, approvals = [], models = [], notices = [], onResume, onRelease, onSend, onSteer, onInterrupt, onQueue, onQueueList, onRefreshReconcile, onDismissNotice, onDecide, onApplySettings, onRename, onArchive, onUnarchive, onDelete, archivedView, onToggleSidebar, onNewThread, draftSnapshot, onDraftChange, globalBusy }) {
   const [meta, setMeta] = useState(null);
   const [turns, setTurns] = useState([]);
   const [cursor, setCursor] = useState(null);
@@ -31,9 +33,12 @@ export function Conversation({ client, threadId, connected, occupied, runtime, l
   const closeFile = useCallback(() => { setFileTarget(null); if (fileTrigger.current?.isConnected) fileTrigger.current.focus(); }, []);
   const fileUrl = useCallback(params => client.fileUrl({ threadId, ...params }), [client, threadId]);
   const loadGeneration = useRef(0);
+  const olderLoaded = useRef(false);
+  const cursorSource = useRef(undefined);
   const busy = localBusy || globalBusy;
   const presence = runtime?.presence ?? meta?.presence;
   const owned = Boolean(presence?.owned);
+  const topic = !owned && threadId && sharedEvents?.topicFamilies ? threadTopic(threadId) : null;
   const unsafe = sendWarning(presence, runtime?.unsafe);
   const pendingDraft = runtime?.pendingDraft;
   const selectedModel = presence?.model || runtime?.settings?.model || models.find(model => model.isDefault)?.id || models[0]?.id || '';
@@ -48,18 +53,43 @@ export function Conversation({ client, threadId, connected, occupied, runtime, l
     try {
       const [info, page] = await Promise.all([client.read({ threadId }), client.turns({ threadId, limit: TURNS_PAGE_SIZE, view: 'full' })]);
       if (generation !== loadGeneration.current) return;
+      cursorSource.current = undefined;
       setMeta(info); setTurns([...(page.turns ?? [])].reverse()); setCursor(page.nextCursor ?? null);
     } catch (cause) { if (generation === loadGeneration.current) setError(cause.message || String(cause)); }
     finally { if (generation === loadGeneration.current) setLoading(false); }
   }, [client, threadId]);
-  useEffect(() => { void load(); return () => { loadGeneration.current++; }; }, [load, runtime?.turnCount]);
+  useEffect(() => {
+    if (!topic) void load();
+    return () => { loadGeneration.current++; };
+  }, [load, runtime?.turnCount, topic]);
   const applySnapshot = useCallback(result => {
     if (result.turns) setTurns(previous => mergeRecentTurns(previous, result.turns));
     if (result.thread) setMeta(previous => ({ ...previous, ...result.thread }));
   }, []);
-  const sync = useConversationSync({ client, threadId, enabled: connected && Boolean(meta), owned, onSnapshot: applySnapshot });
+  const eventDriven = streaming && owned;
+  const legacySync = useConversationSync({
+    client, threadId, enabled: !topic && connected && Boolean(meta), owned, onSnapshot: applySnapshot, eventDriven,
+    completedTurnId: eventDriven && live?.status !== 'running' ? live?.turnId : undefined,
+  });
+  const sharedSync = useSharedThread({
+    client, service: sharedEvents, topic: connected ? topic : null, threadId,
+    onSnapshot: result => {
+      applySnapshot(result);
+      if (!olderLoaded.current) {
+        cursorSource.current = result.source;
+        setCursor(result.nextCursor);
+      }
+    },
+  });
+  const sync = topic ? sharedSync : legacySync;
   const verified = connected && sync.observation?.verified;
   const externallyRunning = !owned && verified && sync.observation?.state === 'running';
+  const observedRunning = !owned && verified ? externallyRunning : null;
+  useEffect(() => {
+    if (!threadId || !onObservation) return;
+    onObservation(threadId, observedRunning);
+    return () => onObservation(threadId, null);
+  }, [threadId, observedRunning, onObservation]);
   const running = Boolean(connected && (owned && (presence?.running || live?.threadId === threadId && live?.status === 'running') || externallyRunning));
   const displayTurns = turns.map((turn, index) => (!owned || !connected) && index === turns.length - 1 && !verified && ['interrupted', 'inProgress', 'unknown'].includes(turn.status) ? { ...turn, status: 'unknown' } : turn);
   useEffect(() => { if (threadId) onDraftChange?.(threadId, { text: draft, attachments }); }, [threadId, draft, attachments, onDraftChange]);
@@ -67,11 +97,15 @@ export function Conversation({ client, threadId, connected, occupied, runtime, l
     if (!cursor || loadingOlder) return;
     setLoadingOlder(true);
     try {
-      const page = await client.turns({ threadId, cursor, limit: TURNS_PAGE_SIZE, view: 'full' });
+      const page = await client.turns({
+        threadId, cursor, limit: TURNS_PAGE_SIZE, view: 'full',
+        ...(cursorSource.current === 'shared' ? { source: 'shared' } : {}),
+      });
       setTurns(previous => {
         const seen = new Set(previous.map(turn => turn.id));
         return [...[...(page.turns ?? [])].reverse().filter(turn => !seen.has(turn.id)), ...previous];
       });
+      olderLoaded.current = true;
       setCursor(page.nextCursor ?? null);
     } catch (cause) { setError(cause.message || String(cause)); }
     finally { setLoadingOlder(false); }
@@ -129,7 +163,7 @@ export function Conversation({ client, threadId, connected, occupied, runtime, l
     notices.length ? h('div', { className: 'cp-notices' }, notices.map((notice, index) => h(NoticeBox, { key: index, onDismiss: () => onDismissNotice?.(index) }, notice))) : null,
     !threadId ? h('div', { className: 'cp-welcome' }, h('div', { className: 'cp-welcome-mark' }, h(Icon, { name: 'command', size: 32 })), h('h1', null, '开始一段新的协作'), h('p', null, '选择项目中的聊天继续，或创建新聊天。'), h('button', { className: 'cp-btn primary', onClick: onNewThread, disabled: !connected }, h(Icon, { name: 'plus', size: 16 }), '新聊天')) :
       h(React.Fragment, null,
-        h('div', { className: 'cp-preview-body' }, loading && !meta ? h(SkeletonRows, { count: 5 }) : error ? h(ErrorBox, { message: error, onRetry: load }) : !turns.length && !liveTurn ? h(Center, { title: '有什么想一起完成的？' }, owned ? '在下方描述任务，Codex 会在当前项目中继续。' : '继续聊天后，可以在当前项目中协作。') :
+        h('div', { className: 'cp-preview-body' }, error || !meta && sync.error ? h(ErrorBox, { message: error || sync.error, onRetry: load }) : (loading || topic && connected) && !meta ? h(SkeletonRows, { count: 5 }) : !turns.length && !liveTurn ? h(Center, { title: '有什么想一起完成的？' }, owned ? '在下方描述任务，Codex 会在当前项目中继续。' : '继续聊天后，可以在当前项目中协作。') :
           h(TurnList, { turns: displayTurns, liveTurn, livePlan: owned ? live?.plan : null, threadId, hasOlder: Boolean(cursor), loadingOlder, onLoadOlder: loadOlder })),
         approvals.length ? h('div', { className: 'cp-approvals', 'aria-label': '待审批请求' }, h('div', { className: 'cp-approval-heading' }, '需要你的决定', h('span', null, `${approvals.length} 项`)), approvals.map(request => h(ApprovalCard, { key: request.requestId, request, busy, onDecide }))) : null,
         owned ? h(React.Fragment, null,

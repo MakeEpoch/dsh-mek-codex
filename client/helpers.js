@@ -15,6 +15,12 @@ export function basename(path) {
   return parts.length ? parts[parts.length - 1] : path;
 }
 
+function orderByKeys(items, keys, keyOf) {
+  if (!keys?.length) return items;
+  const ranks = new Map(keys.map((key, index) => [key, index]));
+  return [...items].sort((a, b) => (ranks.get(keyOf(a)) ?? keys.length) - (ranks.get(keyOf(b)) ?? keys.length));
+}
+
 export function buildSessionRows(items, { source, navigation, selectedId, matchesOnly } = {}) {
   const list = dedupeById(items).filter(thread => !source || thread.sourceKind === source);
   const projects = navigation?.projects ?? [];
@@ -29,38 +35,57 @@ export function buildSessionRows(items, { source, navigation, selectedId, matche
     else others.push(thread);
   }
   const rows = [];
-  const recent = threads => [...threads].sort((a, b) => (b.updatedAt ?? 0) - (a.updatedAt ?? 0));
-  const addGroup = (id, label, threads, options = {}) => {
-    rows.push({ kind: 'group', cwd: id, label, count: threads.length, ...options, defaultCollapsed: Boolean(options.defaultCollapsed) && !threads.some(thread => thread.id === selectedId) });
-    rows.push(...recent(threads).map(thread => ({ kind: 'thread', thread })));
+  const timeField = { created_at: 'createdAt', recency_at: 'recencyAt' }[navigation?.chatSort] ?? 'updatedAt';
+  const time = thread => thread[timeField] ?? thread.updatedAt ?? 0;
+  const recent = threads => [...threads].sort((a, b) => time(b) - time(a));
+  const bySectionPosition = (a, b) => (a.sectionPosition ?? Infinity) - (b.sectionPosition ?? Infinity);
+  const threadRow = thread => ({ kind: 'thread', thread, standalone: true });
+  const addProject = project => {
+    const threads = projectMap.get(project.id);
+    if (matchesOnly && !threads.length) return;
+    rows.push({
+      kind: 'group', cwd: `project:${project.id}`, label: project.name, count: threads.length,
+      projectId: project.id, nativeId: project.nativeId, roots: project.roots, groupType: 'project',
+      defaultCollapsed: !matchesOnly && (typeof project.expanded === 'boolean'
+        ? !project.expanded
+        : !project.pinned && !threads.some(thread => thread.id === selectedId)),
+    });
+    rows.push(...orderByKeys(recent(threads), project.threadOrder, thread => thread.id).map(thread => ({ kind: 'thread', thread })));
   };
-  const addProject = project => { if (matchesOnly && !projectMap.get(project.id).length) return; return addGroup(`project:${project.id}`, project.name, projectMap.get(project.id), {
-    projectId: project.id, roots: project.roots, groupType: 'project', defaultCollapsed: !project.pinned && !projectMap.get(project.id).some(thread => thread.id === selectedId),
-  }); };
+  const addItems = (sectionProjects, threads, keys) => {
+    const entries = [
+      ...threads.map(thread => ({ key: `thread:${thread.id}`, thread })),
+      ...sectionProjects.map(project => ({ key: `project:${project.id}`, project })),
+    ];
+    for (const entry of orderByKeys(entries, keys, entry => entry.key)) {
+      if (entry.thread) rows.push(threadRow(entry.thread));
+      else addProject(entry.project);
+    }
+  };
   const pinnedProjects = projects.filter(project => project.pinned).sort((a, b) => (a.pinnedOrder ?? 0) - (b.pinnedOrder ?? 0));
   if (pinnedProjects.length || pinned.length) {
     rows.push({ kind: 'section', cwd: 'section:pinned', label: '置顶' });
-    pinnedProjects.forEach(addProject);
-    if (pinned.length) addGroup('threads:pinned', '置顶聊天', pinned, { groupType: 'chats' });
+    const pinnedThreads = orderByKeys(recent(pinned), navigation?.pinThreadOrder, thread => thread.id).sort(bySectionPosition);
+    addItems(pinnedProjects, pinnedThreads, navigation?.pinnedItems);
   }
   for (const section of sections) {
     const matches = projects.filter(project => !project.pinned && project.sectionId === section.id);
     const threads = sectionMap.get(section.id);
-    if (!matches.length && !threads.length) continue;
-    rows.push({ kind: 'section', cwd: `section:${section.id}`, label: section.name });
-    matches.forEach(addProject);
-    if (threads.length) addGroup(`threads:${section.id}`, '聊天', threads, { groupType: 'chats', defaultCollapsed: true });
+    if (matchesOnly && !matches.length && !threads.length) continue;
+    rows.push({ kind: 'section', cwd: `section:${section.id}`, label: section.name, collapsible: true, defaultCollapsed: !matchesOnly && section.collapsed });
+    addItems(matches, recent(threads).sort(bySectionPosition), section.items);
   }
   const ordinary = projects.filter(project => !project.pinned && (!project.sectionId || !sectionMap.has(project.sectionId)));
   if (ordinary.length) {
-    rows.push({ kind: 'section', cwd: 'section:projects', label: '项目' });
+    rows.push({ kind: 'section', cwd: 'section:projects', label: '项目', collapsible: true });
     ordinary.forEach(addProject);
   }
   if (others.length) {
-    rows.push({ kind: 'section', cwd: 'section:chats', label: '聊天' });
-    addGroup('threads:other', '其他聊天', others, { groupType: 'chats', defaultCollapsed: !others.some(thread => thread.id === selectedId) });
+    rows.push({ kind: 'section', cwd: 'section:chats', label: '最近', collapsible: true });
+    rows.push(...recent(others).map(threadRow));
   }
-  return rows.filter((row, index) => row.kind !== 'section' || (rows[index + 1] && rows[index + 1].kind !== 'section'));
+  return rows.filter((row, index) => row.kind !== 'section'
+    || (row.collapsible && !matchesOnly) || (rows[index + 1] && rows[index + 1].kind !== 'section'));
 }
 
 export function sourceLabel(kind) {

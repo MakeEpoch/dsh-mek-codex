@@ -15,6 +15,7 @@ import { TurnBlock } from '../client/components/turns.js';
 import { createListCache } from '../client/list-cache.js';
 import { useSessionList } from '../client/hooks/use-session-list.js';
 import { useConversationSync, mergeRecentTurns } from '../client/hooks/use-conversation-sync.js';
+import { threadTopic } from '../shared/thread-events.js';
 
 const h = React.createElement;
 function dom(t) {
@@ -41,6 +42,114 @@ const click = async text => {
   assert.ok(button, `Missing button: ${text}`);
   await act(async () => button.click());
 };
+test('the panel receives live events and health over SSE without starting long polling', async t => {
+  const root = dom(t);
+  let publish, signal, polls = 0;
+  const api = {
+    ...client, health: () => new Promise(() => {}),
+    events: (...args) => { polls++; return client.events(...args); },
+    eventsStream: (cursor, onBatch, abortSignal) => {
+      assert.equal(cursor.since, 0);
+      publish = onBatch; signal = abortSignal;
+      return new Promise(resolve => signal.addEventListener('abort', resolve, { once: true }));
+    },
+  };
+  await act(async () => root.render(h(Panel, { client: api })));
+  await act(async () => publish({ lastSeq: 1, health: { status: 'connected' }, presence: {}, fullPresence: true }));
+  assert.ok(document.querySelector('.cp-thread-title'));
+  await act(async () => publish({ lastSeq: 2, events: [{ seq: 2, method: 'turn/started', params: { threadId: 't1', turn: { id: 'live' } } }], presence: { t1: { owned: true, running: true } } }));
+  assert.ok(document.querySelector('.cp-thread [aria-label="运行中"]'));
+  assert.equal(polls, 0);
+  await act(async () => root.render(null));
+  assert.equal(signal.aborted, true);
+});
+
+test('an unavailable SSE route falls back to the existing long poll', async t => {
+  const root = dom(t);
+  let polls = 0;
+  const api = {
+    ...client,
+    eventsStream: async () => { throw Object.assign(new Error('HTTP 404'), { code: 'no-event-stream' }); },
+    events: (...args) => { polls++; return client.events(...args); },
+  };
+  await act(async () => root.render(h(Panel, { client: api })));
+  assert.equal(polls, 1);
+});
+
+test('shared Codex events keep private SSE and periodic RPC idle through reconnect', async t => {
+  const root = dom(t);
+  Object.defineProperty(document, 'hidden', { value: false, configurable: true });
+  let publish, detached = false, healthReads = 0, privateStreams = 0;
+  const reads = [];
+  const api = {
+    ...client,
+    health: async () => { healthReads++; return { status: 'connected' }; },
+    eventsStream: async () => { privateStreams++; },
+    events: async payload => {
+      reads.push(payload);
+      return { lastSeq: reads.length === 1 ? 1 : 3, streamId: 'fixture', health: { status: 'connected' } };
+    },
+  };
+  const sharedEvents = { subscribe(topic, listener) {
+    assert.equal(topic, 'codex.events');
+    publish = listener;
+    return () => { detached = true; };
+  } };
+  await act(async () => root.render(h(Panel, { client: api, sharedEvents })));
+  assert.equal(reads.length, 0);
+  await act(async () => publish('ready', {}));
+  assert.ok(document.querySelector('.cp-thread-title'));
+  await act(async () => publish('batch', { streamId: 'fixture', lastSeq: 2, presence: { t1: { owned: true, running: true } } }));
+  assert.ok(document.querySelector('.cp-thread [aria-label="运行中"]'));
+  await act(async () => publish('lost', {}));
+  assert.equal(reads.length, 1);
+  await act(async () => publish('ready', {}));
+  assert.deepEqual(reads, [{ since: 0, timeoutMs: 0 }, { since: 2, streamId: 'fixture', timeoutMs: 0 }]);
+  assert.equal(healthReads, 0);
+  assert.equal(privateStreams, 0);
+  await act(async () => root.render(null));
+  assert.equal(detached, true);
+});
+
+test('shared readonly preview starts from SSE, marks the list and only requests a cursor gap', async t => {
+  const root = dom(t);
+  Object.defineProperty(document, 'hidden', { value: false, configurable: true });
+  const subscribers = new Map(), calls = [];
+  const api = {
+    ...client,
+    events: async () => ({ lastSeq: 0, streamId: 'panel', health: { status: 'connected' } }),
+    read: async () => { calls.push('read'); return meta; },
+    turns: async () => { calls.push('turns'); return { turns }; },
+    sync: async () => { calls.push('sync'); return {}; },
+    catchupThread: async cursor => {
+      calls.push(cursor);
+      return { patches: [{ seq: 2, streamId: 'thread', observation: { verified: true, state: 'idle' } }] };
+    },
+  };
+  const sharedEvents = { topicFamilies: true, subscribe(topic, listener) {
+    subscribers.set(topic, listener);
+    return () => subscribers.delete(topic);
+  } };
+  await act(async () => root.render(h(Panel, { client: api, sharedEvents })));
+  await act(async () => subscribers.get('codex.events')('ready', {}));
+  await act(async () => document.querySelector('.cp-thread').click());
+  const update = subscribers.get(threadTopic('t1'));
+  assert.equal(typeof update, 'function');
+  assert.deepEqual(calls, []);
+  await act(async () => update('thread', { streamId: 'thread', seq: 1, thread: meta,
+    observation: { verified: true, state: 'running' }, turnIds: ['turn-1'], 'turn:turn-1': turns[0] }));
+  assert.match(document.body.textContent, /Example response/);
+  assert.ok(document.querySelector('.cp-thread [aria-label="运行中"]'));
+  await act(async () => update('lost', {}));
+  assert.equal(document.querySelector('.cp-thread [aria-label="运行中"]'), null);
+  await act(async () => update('thread', { streamId: 'thread', seq: 1, thread: meta,
+    observation: { verified: true, state: 'running' }, turnIds: ['turn-1'], 'turn:turn-1': turns[0] }));
+  assert.deepEqual(calls, []);
+  await act(async () => update('thread-update', { streamId: 'thread', seq: 3, thread: { ...meta, title: 'Updated' } }));
+  assert.deepEqual(calls, [{ threadId: 't1', streamId: 'thread', since: 1 }]);
+  assert.equal(document.querySelector('.cp-thread [aria-label="运行中"]'), null);
+  assert.match(document.body.textContent, /Updated/);
+});
 test('panel renders lists and read-only preview without a composer', async t => {
   const root = dom(t);
   await act(async () => root.render(h(Panel, { client })));
@@ -415,6 +524,44 @@ test('project groups fold and progressively reveal older chats', async t => {
   await act(async () => document.querySelector('.cp-group').click());
   assert.equal(document.querySelectorAll('.cp-thread').length, 8);
 });
+test('custom, project and recent sidebar sections fold independently', async t => {
+  const { SessionRows } = await import('../client/components/sessions.js');
+  const { buildSessionRows } = await import('../client/helpers.js');
+  const root = dom(t);
+  const nav = {
+    projects: [
+      { id: 'p', name: 'Project', sectionId: 'work', expanded: false },
+      { id: 'ordinary', name: 'Ordinary project', expanded: true },
+    ],
+    sections: [{ id: 'work', name: '工作', collapsed: true, items: ['project:p', 'thread:custom'] }],
+  };
+  const rows = buildSessionRows([
+    { id: 'pin', title: 'Pinned chat', pinned: true },
+    { id: 'inside', title: 'Project chat', projectId: 'p' },
+    { id: 'custom', title: 'Section chat', section: { id: 'work' } },
+    { id: 'ordinary-chat', title: 'Ordinary chat', projectId: 'ordinary' },
+    { id: 'recent', title: 'Recent chat' },
+  ], { navigation: nav });
+  await act(async () => root.render(h(SessionRows, { rows, resetKey: '|||0', presenceOf: () => null, occupiedOf: () => false, onSelect: () => {} })));
+  const titles = () => [...document.querySelectorAll('.cp-thread')].map(row => row.textContent);
+  const section = document.querySelector('.cp-nav-section-toggle');
+  assert.equal(section.getAttribute('aria-expanded'), 'false');
+  assert.deepEqual(titles(), ['Pinned chat', 'Ordinary chat', 'Recent chat']);
+  await act(async () => section.click());
+  assert.equal(section.getAttribute('aria-expanded'), 'true');
+  assert.deepEqual(titles(), ['Pinned chat', 'Section chat', 'Ordinary chat', 'Recent chat']);
+  await act(async () => document.querySelector('.cp-group').click());
+  assert.deepEqual(titles(), ['Pinned chat', 'Project chat', 'Section chat', 'Ordinary chat', 'Recent chat']);
+  await click('项目');
+  assert.deepEqual(titles(), ['Pinned chat', 'Project chat', 'Section chat', 'Recent chat']);
+  assert.ok(![...document.querySelectorAll('.cp-group')].some(row => row.textContent === 'Ordinary project'));
+  await click('最近');
+  assert.deepEqual(titles(), ['Pinned chat', 'Project chat', 'Section chat']);
+  await click('项目');
+  assert.deepEqual(titles(), ['Pinned chat', 'Project chat', 'Section chat', 'Ordinary chat']);
+  await click('最近');
+  assert.deepEqual(titles(), ['Pinned chat', 'Project chat', 'Section chat', 'Ordinary chat', 'Recent chat']);
+});
 test('draft text survives switching chats', async t => {
   const root = dom(t);
   const own = { owned: true, resumeSafe: true };
@@ -440,6 +587,32 @@ test('new chat uses a directory dialog and preserves the newly selected thread',
   assert.deepEqual(started, { cwd: '/example/new-project' });
   assert.equal(document.querySelector('[role="dialog"]'), null);
   assert.ok(document.querySelector('textarea'));
+});
+test('the project row sets the project and directory and opens an empty chat for sending', async t => {
+  const root = dom(t);
+  let startParams, sent;
+  const api = {
+    ...client,
+    start: async params => {
+      startParams = params;
+      return { thread: { ...meta, id: 'new' }, presence: { owned: true, running: false, resumeSafe: true } };
+    },
+    read: async () => ({ ...meta, id: 'new', turnCount: 0 }),
+    turns: async () => ({ turns: [] }),
+    send: async params => { sent = params; return { turnId: 'first' }; },
+  };
+  await act(async () => root.render(h(Panel, { client: api })));
+  await click('在 Example project 中新建聊天');
+  const dialog = document.querySelector('[role="dialog"]');
+  assert.equal(dialog.querySelector('select').value, 'project-a');
+  assert.equal(dialog.querySelector('input').value, '/example/project');
+  await act(async () => dialog.querySelector('form').requestSubmit());
+  assert.deepEqual(startParams, { projectId: 'project-a', cwd: '/example/project' });
+  const input = document.querySelector('textarea');
+  await change(input, '第一条消息');
+  await act(async () => input.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Enter', bubbles: true })));
+  assert.deepEqual(sent, { threadId: 'new', text: '第一条消息', images: [] });
+  assert.equal(input.value, '');
 });
 test('execution output is collapsed and Markdown renders code and tables safely', async t => {
   const { TurnBlock } = await import('../client/components/turns.js');
