@@ -1,4 +1,4 @@
-import { join, resolve } from 'node:path';
+import { isAbsolute, join, resolve } from 'node:path';
 import { homedir } from 'node:os';
 import { PROJECT_EXPANDED_PREFIX, readDesktopState } from './desktop-state.js';
 
@@ -122,18 +122,19 @@ export function createNavigation(runtime, config = {}, projectSidebar) {
     const warnings = [];
     const desktop = desktopNavigation(await readDesktopState(codexHome, config.globalStateFile, warnings), codexHome);
     async function pages(method) {
-      const data = []; let cursor;
+      const data = []; let cursor; let complete = true;
       for (let page = 0; page < 20; page++) {
         const result = await runtime.request(method, { limit: 100, ...(cursor ? { cursor } : {}) });
-        data.push(...(Array.isArray(result?.data) ? result.data : []));
+        if (Array.isArray(result?.data)) data.push(...result.data);
+        else complete = false;
         cursor = result?.nextCursor;
-        if (!cursor) return data;
+        if (!cursor) return { data, complete };
       }
-      warnings.push('导航目录未全部加载'); return data;
+      warnings.push('导航目录未全部加载'); return { data, complete: false };
     }
     const [projects, sections] = await Promise.allSettled([pages('project/list'), pages('threadSection/list')]);
-    const nativeProjects = projects.status === 'fulfilled' ? projects.value : null;
-    const nativeSections = sections.status === 'fulfilled' ? sections.value : [];
+    const nativeProjects = projects.status === 'fulfilled' ? projects.value.data : null;
+    const nativeSections = sections.status === 'fulfilled' ? sections.value.data : [];
     if (projects.status === 'rejected' && !desktop.projects.length) warnings.push('项目目录不可用，聊天暂列在最近中');
     const base = { ...mergeNavigation(nativeProjects, nativeSections, desktop), warnings, available: projects.status === 'fulfilled' || desktop.projects.length > 0, source: projects.status === 'fulfilled' ? 'app-server+desktop' : 'desktop' };
     const value = projectSidebar ? projectSidebar.apply(base) : base;
@@ -141,20 +142,27 @@ export function createNavigation(runtime, config = {}, projectSidebar) {
     let sidebarThreads;
     return {
       value, classify,
-      // The recent page can omit older pins and section members. Fetch them independently
-      // and retain the server's section order without moving the recent-page cursor.
-      sidebarThreads: () => sidebarThreads ??= loadSidebarThreads(nativeSections, desktop, classify).finally(() => { sidebarThreads = undefined; }),
+      projectIdForRoot(cwd) {
+        if (projects.status !== 'fulfilled' || !projects.value.complete) return null;
+        const path = resolve(cwd);
+        const matches = value.projects.filter(project => project.roots.some(root => typeof root === 'string' && isAbsolute(root) && resolve(root) === path));
+        return matches.length === 1 ? matches[0].nativeId : null;
+      },
+      // Restore explicit sidebar entries independently of the recent-page cursor.
+      sidebarThreads: () => sidebarThreads ??= loadSidebarThreads(nativeSections, desktop, value.projects, classify).finally(() => { sidebarThreads = undefined; }),
     };
   }
 
-  async function loadSidebarThreads(nativeSections, desktop, classify) {
+  async function loadSidebarThreads(nativeSections, desktop, projects, classify) {
+    const projectIds = new Set(projects.map(project => project.id));
     const savedIds = new Set([
       ...desktop.pinnedThreads,
       ...desktop.sections.flatMap(section => section.items.filter(key => key.startsWith('thread:')).map(key => key.slice('thread:'.length))),
+      ...Object.keys(desktop.assignments),
     ]);
     const legacyIds = [...savedIds].filter(id => {
       const membership = classify({ id });
-      return membership.pinned || membership.section;
+      return membership.pinned || membership.section || projectIds.has(membership.projectId);
     });
     const requests = nativeSections.map(section => ({
       section, params: { sectionId: section.id, sortKey: 'section_position', sortDirection: 'asc' },
@@ -177,8 +185,8 @@ export function createNavigation(runtime, config = {}, projectSidebar) {
       cached = null;
       loading = null;
     },
-    async snapshot() {
-      if (cached && Date.now() < expires) return cached;
+    async snapshot({ fresh = false } = {}) {
+      if (!fresh && cached && Date.now() < expires) return cached;
       if (!loading) {
         const pending = load().then(value => {
           if (loading === pending) {

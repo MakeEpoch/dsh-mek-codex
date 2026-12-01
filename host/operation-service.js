@@ -20,7 +20,7 @@ function turnView(turn, pendingApproval = false) {
     text: text.slice(-12000), truncated: text.length > 12000 || ['summary', 'notLoaded'].includes(turn.itemsView) };
 }
 
-export function createOperationService({ runtime, store, hub, approvals, sync, operations, handlers, follow }) {
+export function createOperationService({ runtime, store, hub, approvals, sync, operations, handlers, follow, threadFeed }) {
   function receiptOf(threadId, requestId) {
     const receipts = store.get(threadId).requestReceipts ?? {};
     return Object.hasOwn(receipts, requestId) ? receipts[requestId] : null;
@@ -52,7 +52,7 @@ export function createOperationService({ runtime, store, hub, approvals, sync, o
       return { threads: result.data.map(({ id, title, cwd, status }) => ({ threadId: id, title, cwd, status })), nextCursor: result.nextCursor };
     },
     async create({ cwd }) {
-      const { thread } = await handlers.start({ cwd });
+      const { thread } = await operations.startBotThread({ cwd });
       return { threadId: thread.id, title: thread.title, cwd: thread.cwd };
     },
     async attach(args) {
@@ -118,6 +118,14 @@ export function createOperationService({ runtime, store, hub, approvals, sync, o
       const threadId = threadIdOf(args);
       const { turnId } = args;
       if (!validId(turnId)) throw badRequest('缺少有效的轮次 ID');
+      if (!runtime.isOwned(threadId)) {
+        // The active writer can have newer progress than its saved history.
+        const { snapshot } = threadFeed?.recover({ threadId }) ?? {};
+        const current = snapshot?.observation?.source === 'shared' && snapshot.turnIds?.[0] === turnId ? snapshot['turn:' + turnId] : null;
+        if (current?.id === turnId && Array.isArray(current.items) && !['summary', 'notLoaded'].includes(current.itemsView)) {
+          return { threadId, ...turnView(current, pendingApproval(threadId, turnId)) };
+        }
+      }
       let cursor;
       for (let page = 0; page < 5; page++) {
         const result = await readTurnPage(runtime, { threadId, limit: 20, itemsView: 'full', sortDirection: 'desc', ...(cursor ? { cursor } : {}) }, 30_000);

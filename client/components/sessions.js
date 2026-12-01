@@ -36,7 +36,7 @@ export function ThreadRow({ thread, selected, running, occupied, onSelect, stand
       onArchive ? action(archiveLabel, archived ? 'unarchive' : 'archive', () => onArchive(thread.id, archived)) : null) : null);
 }
 
-export function SessionRows({ rows, selectedId, selectedProjectId, menuProjectId, runningOf, occupiedOf, onSelect, onNewInProject, onProjectActions, onPin, onArchive, archived, canCreate, hasMore, loadingMore, paginationPaused, onLoadMore, resetKey }) {
+export function SessionRows({ rows, selectedId, selectedProjectId, menuProjectId, runningOf, occupiedOf, onSelect, onNewInProject, onProjectActions, onPin, onArchive, archived, canCreate, hasMore, loadingMore, paginationPaused, paginationError, onLoadMore, resetKey }) {
   const [folded, setFolded] = useState({});
   const [expanded, setExpanded] = useState({});
   const recent = rows.find(row => row.kind === 'section' && row.cwd === 'section:chats');
@@ -99,15 +99,16 @@ export function SessionRows({ rows, selectedId, selectedProjectId, menuProjectId
   }, [visibleRows]);
   const total = layout.length ? layout[layout.length - 1].top + layout[layout.length - 1].height : 0;
   const canLoadMore = showRecentPagination && !loadingMore && !paginationPaused;
+  const canAutoLoadMore = canLoadMore && !paginationError;
 
   useEffect(() => {
-    if (canLoadMore && total > 0 && total <= viewport) onLoadMore();
-  }, [canLoadMore, total, viewport, onLoadMore]);
+    if (canAutoLoadMore && total > 0 && total <= viewport) onLoadMore();
+  }, [canAutoLoadMore, total, viewport, onLoadMore]);
 
   const onScroll = (event) => {
     const el = event.currentTarget;
     setScrollTop(el.scrollTop);
-    if (canLoadMore && el.scrollTop + el.clientHeight >= el.scrollHeight - 240) onLoadMore();
+    if (canAutoLoadMore && el.scrollTop + el.clientHeight >= el.scrollHeight - 240) onLoadMore();
   };
 
   const start = Math.max(0, lowerBound(layout, scrollTop) - 4);

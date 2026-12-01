@@ -35,7 +35,7 @@ function accentFor(threadId) {
   return hash % 6;
 }
 
-function activityRows(items) {
+export function collaborationRows(items) {
   const nativeItems = items.filter(item => item.type === 'subAgentActivity');
   const nativeIds = new Set(nativeItems.map(item => item.id));
   const nativeTerminals = new Set(nativeItems
@@ -79,8 +79,7 @@ function AgentMarker({ threadId, name }) {
   return h('span', { className: 'cp-agent-marker', 'data-accent': accentFor(threadId), title: name, 'aria-hidden': true });
 }
 
-export function CollaborationActivity({ items, agentItems = items }) {
-  const rows = activityRows(items);
+export function CollaborationActivity({ items, agentItems = items, rows = collaborationRows(items) }) {
   if (!rows.length) return null;
 
   const paths = new Map(agentItems.filter(item => item.type === 'subAgentActivity').map(item => [item.agentThreadId, item.agentPath]));

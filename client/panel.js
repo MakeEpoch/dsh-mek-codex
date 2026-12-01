@@ -68,7 +68,7 @@ export function Panel({ client, sharedEvents }) {
   }, []);
 
   const streaming = useEvents({
-    client, sharedEvents, connected, pushNotice, setLiveByThread, setPresence, setApprovals, setLocalActivity, onTurnsCompleted: refreshList, onReadState: updateReadState,
+    client, sharedEvents, connected, pushNotice, setLiveByThread, setPresence, setApprovals, setLocalActivity, onListChanged: refreshList, onReadState: updateReadState,
     onHealth: value => { setHealth(value); setHealthError(''); },
     onExternalActivity: (id, running) => setExternalActivity(previous =>
       id ? { ...previous, [id]: running } : {}),
@@ -178,6 +178,7 @@ export function Panel({ client, sharedEvents }) {
       hasMore: Boolean(cursor),
       loadingMore,
       paginationPaused: updating || !connected,
+      paginationError: Boolean(listError),
       onLoadMore: loadMore,
       resetKey,
     });

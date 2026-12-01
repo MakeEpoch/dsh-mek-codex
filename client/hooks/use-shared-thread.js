@@ -32,6 +32,7 @@ export function useSharedThread({ client, service, topic, threadId, onSnapshot }
     };
     const lost = () => {
       clear();
+      current = undefined;
       setState({ observation: null, error: '', requestedAt: 0 });
     };
     async function catchup() {
@@ -52,6 +53,7 @@ export function useSharedThread({ client, service, topic, threadId, onSnapshot }
       }
     }
     const receive = (event, data) => {
+      if ((event === 'thread' || event === 'thread-update') && current && current.streamId === data.streamId && current.seq >= data.seq) return;
       if (event === 'thread') {
         clear();
         current = data;

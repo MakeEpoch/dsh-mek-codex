@@ -22,11 +22,16 @@ test('shared events recover after the cursor, merge simultaneous batches and can
   const batch = lastSeq => ({ streamId: 'current', lastSeq });
   publish('ready', {});
   assert.deepEqual(requests[0].payload, { since: 1, streamId: 'current', timeoutMs: 0 });
+  publish('ready', {});
+  assert.equal(requests.length, 1);
+  assert.equal(requests[0].signal.aborted, false);
   publish('batch', batch(2));
   publish('batch', batch(3));
   requests[0].resolve(batch(2));
   await Promise.resolve();
   assert.deepEqual(delivered, [2, 3]);
+  publish('ready', {});
+  assert.equal(requests.length, 1);
   publish('batch', batch(4));
   publish('lost', {});
   publish('batch', batch(5));

@@ -56,6 +56,10 @@ ${COMPOSER_CSS}
 .cp-operation-item{display:flex;align-items:center;gap:8px;min-width:0}
 .cp-tool-standalone{padding:0;margin:9px 0;border-left:0;color:var(--cp-muted);font-size:12px}
 .cp-tool-standalone>summary:hover{color:var(--cp-fg)}
+.cp-tool-chevron{flex:none}.cp-tool-detail[open]>summary>.cp-tool-chevron{transform:rotate(90deg)}
+.cp-turn>.cp-message-agent{line-height:1.68;margin-bottom:14px}
+.cp-turn>.cp-execution-group,.cp-turn>.cp-tool-standalone,.cp-turn>.cp-collaboration-activity,.cp-turn>.cp-reasoning{font-size:13px;margin:0 0 14px}
+.cp-execution-group>.cp-collaboration-activity{margin:8px 0 8px 16px}
 .cp-thinking-state{color:var(--cp-muted);animation:cp-fade 1.25s ease-in-out infinite alternate}
 @media(prefers-reduced-motion:reduce){.cp-thinking-state{animation:none}}
 .cp-project-popover{top:auto;right:auto;z-index:35;width:190px;min-width:0;max-height:calc(100% - 16px);overflow:auto;visibility:hidden}

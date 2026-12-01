@@ -67,11 +67,69 @@ test('uses exact owned turn events and pending approvals while stale history cat
   f.hub.push('turn/completed', { threadId: 'thread', turn: turn('live', 'failed', message('操作失败')) });
   f.patch(frame('panel', 'running', turn('live', 'inProgress', message('older snapshot'))));
   await Promise.resolve();
-  assert.deepEqual(f.events.map(event => event.state), ['running', 'running', 'waiting-approval', 'running', 'failed']);
+  assert.deepEqual(f.events.map(event => event.state), ['running', 'running', 'running', 'waiting-approval', 'running', 'failed']);
   assert.equal(Array.from(f.events[1].progress).length, 240);
   assert.equal(f.events[2].progress, 'rapid intermediate message');
+  assert.equal(f.events[3].progress, 'rapid intermediate message');
   assert.deepEqual(f.events.at(-1), { threadId: 'thread', turnId: 'live', state: 'failed', progress: '操作失败' });
   stop();
+});
+
+test('heartbeat patches, partial pages and observation gaps do not replay an unchanged running notice', async () => {
+  const f = fixture();
+  const stop = f.subscribe();
+  const first = turn('live', 'inProgress', message('First phase complete'));
+  f.snapshot(frame('shared', 'running', first));
+  f.patch({ 'turn:live': { ...first, items: [message('First phase\n complete'), { type: 'commandExecution', command: 'different' }] } });
+  f.patch({ 'turn:live': { ...first, itemsView: 'summary', items: [] } });
+  f.hub.push('observer/disconnected');
+  f.snapshot(frame('shared', 'running', first));
+  const second = turn('live', 'inProgress', message('Second phase complete'));
+  f.patch({ 'turn:live': second });
+  f.patch({ 'turn:live': second });
+  f.patch({ 'turn:live': { ...second, items: [] } });
+  f.patch({ 'turn:live': second });
+  await Promise.resolve();
+  assert.deepEqual(f.events, [
+    { threadId: 'thread', turnId: 'live', state: 'running', progress: 'First phase complete' },
+    { threadId: 'thread', turnId: null, state: 'unknown' },
+    { threadId: 'thread', turnId: 'live', state: 'running', progress: 'Second phase complete' },
+  ]);
+  stop();
+});
+
+test('shared approval, input and system blockage each notify once, with real recovery and completion', async () => {
+  const f = fixture();
+  const stop = f.subscribe();
+  const active = turn('live', 'inProgress', message('Checked first stage'));
+  f.snapshot(frame('shared', 'running', active));
+  f.patch(frame('shared', 'running', active, ['waitingOnApproval']));
+  f.patch(frame('local', 'running', active));
+  for (const flags of [['waitingOnApproval'], [], ['waitingOnUserInput'], []]) {
+    const sample = frame('shared', 'running', active, flags);
+    f.patch(sample);
+    f.patch(sample);
+  }
+  f.patch(frame('shared', 'error', active));
+  f.patch(frame('shared', 'error', active));
+  f.patch(frame('shared', 'running', active));
+  const done = frame('shared', 'idle', turn('live', 'completed', message('Work completed')));
+  f.patch(done);
+  f.patch(done);
+  f.patch(frame('shared', 'running', active));
+  f.patch(frame('shared', 'running', turn('next', 'inProgress')));
+  f.patch(frame('shared', 'running', turn('next', 'inProgress', message('Next turn’s first phase'))));
+  await Promise.resolve();
+  assert.deepEqual(f.events.map(({ state, reason }) => [state, reason ?? null]), [
+    ['running', null], ['waiting-approval', null], ['running', null], ['blocked', 'waiting-input'], ['running', null],
+    ['blocked', 'system-error'], ['running', null], ['completed', null], ['running', null], ['running', null],
+  ]);
+  assert.equal(f.events[7].progress, 'Work completed');
+  assert.equal(f.events[8].turnId, 'next');
+  f.patch(frame('shared', 'idle', turn('next', 'completed')));
+  stop();
+  await Promise.resolve();
+  assert.equal(f.events.length, 10);
 });
 
 test('recovers shared observations from patches and avoids treating stale history as the running turn', async () => {

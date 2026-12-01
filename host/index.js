@@ -72,7 +72,7 @@ export function apply(ctx, config = {}) {
   handlers.sync = createThreadSync(runtime, hub, observer, localActivity);
   const threadFeed = createThreadFeed(handlers.sync.read, hub, observer);
   const follow = createOperationFollow({ threadFeed, hub, approvals, runtime });
-  ctx.provide?.('mekCodexBridge', createOperationService({ runtime, store, hub, approvals, sync: handlers.sync, operations, handlers, follow }));
+  ctx.provide?.('mekCodexBridge', createOperationService({ runtime, store, hub, approvals, sync: handlers.sync, operations, handlers, follow, threadFeed }));
   handlers['thread.catchup'] = threadFeed.recover;
   ctx.inject?.(['mekEvents'], scope => {
     const events = scope.get('mekEvents');

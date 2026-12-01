@@ -4,9 +4,9 @@ import { decisionLabel } from '../helpers.js';
 import { appendReasoningDelta } from '../reasoning.js';
 import { followSharedEvents } from '../event-stream.js';
 
-export function useEvents({ client, sharedEvents, connected, pushNotice, setLiveByThread, setPresence, setApprovals, onTurnsCompleted, onHealth, onExternalActivity, setLocalActivity, onReadState }) {
+export function useEvents({ client, sharedEvents, connected, pushNotice, setLiveByThread, setPresence, setApprovals, onListChanged, onHealth, onExternalActivity, setLocalActivity, onReadState }) {
   const callbacks = useRef(null);
-  callbacks.current = { onTurnsCompleted, onHealth, onExternalActivity, onReadState };
+  callbacks.current = { onListChanged, onHealth, onExternalActivity, onReadState };
   const cursor = useRef({ since: 0 });
   const localActivity = useRef({});
   const [source, setSource] = useState(null);
@@ -20,9 +20,10 @@ export function useEvents({ client, sharedEvents, connected, pushNotice, setLive
       }
       const setLive = (update) => setLiveByThread(previous => ({ ...previous, [threadId]: { ...(typeof update === 'function' ? update(previous[threadId] ?? {}) : update), updatedAt: Date.now() } }));
       if (method === 'turn/started') {
-        setLive({
+        setLive(previous => ({
           threadId,
           turnId: params.turn?.id ?? null,
+          completedTurnId: previous.completedTurnId,
           status: 'running',
           items: [],
           deltas: {},
@@ -34,7 +35,7 @@ export function useEvents({ client, sharedEvents, connected, pushNotice, setLive
           diff: null,
           diffCount: 0,
           startedAt: Date.now(),
-        });
+        }));
         setPresence((previous) => ({ ...previous, [threadId]: { ...(previous[threadId] ?? {}), running: previous[threadId]?.owned === true } }));
         return;
       }
@@ -109,7 +110,13 @@ export function useEvents({ client, sharedEvents, connected, pushNotice, setLive
         return;
       }
       if (method === 'turn/completed') {
-        setLive((previous) => (previous.threadId === threadId ? { ...previous, status: params.turn?.status ?? 'completed', items: params.turn?.items?.length ? params.turn.items : previous.items } : previous));
+        setLive(previous => {
+          const completedTurnId = params.turn?.id ?? previous.turnId;
+          if (!completedTurnId) return previous;
+          if (previous.turnId !== completedTurnId) return { ...previous, completedTurnId };
+          return { ...previous, completedTurnId, status: params.turn?.status ?? 'completed',
+            items: params.turn?.items?.length ? params.turn.items : previous.items };
+        });
         setPresence((previous) => ({ ...previous, [threadId]: { ...(previous[threadId] ?? {}), running: false } }));
         return;
       }
@@ -170,9 +177,10 @@ export function useEvents({ client, sharedEvents, connected, pushNotice, setLive
       if (result.health.status !== 'connected') setLiveByThread({});
       callbacks.current.onHealth?.(result.health);
     }
-    if (localTurnFinished || recovering && result.reset || events.some(event => event.at >= subscribedAt &&
+    const created = events.some(event => event.method === 'thread/created' && (recovering || event.at >= subscribedAt));
+    if (created || localTurnFinished || recovering && result.reset || events.some(event => event.at >= subscribedAt &&
       (event.method === 'turn/completed' || event.method === 'observer/activity' && event.params?.completed))) {
-      void callbacks.current.onTurnsCompleted?.();
+      void callbacks.current.onListChanged?.({ afterPending: created });
     }
   }, [applyEvent, setApprovals, setLiveByThread, setPresence, setLocalActivity]);
 

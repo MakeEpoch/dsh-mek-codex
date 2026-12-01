@@ -48,7 +48,9 @@ export function followSharedEvents(service, load, getCursor, onBatch) {
 
   const unsubscribe = service.subscribe(CODEX_EVENTS_TOPIC, (event, batch) => {
     if (event === 'ready') {
-      clear();
+      // The shared client can replay readiness locally and from its leader.
+      // Only a lost subscription requires a new recovery.
+      if (ready) return;
       ready = true;
       delay = 500;
       // A late tab receives the cached readiness marker. Its own cursor still

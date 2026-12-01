@@ -77,7 +77,7 @@ export function Conversation({ client, threadId, connected, streaming, sharedEve
   const eventDriven = streaming && owned;
   const legacySync = useConversationSync({
     client, threadId, enabled: !topic && connected && Boolean(meta), owned, onSnapshot: applySnapshot, eventDriven,
-    completedTurnId: eventDriven && live?.status !== 'running' ? live?.turnId : undefined,
+    completedTurnId: eventDriven ? live?.completedTurnId : undefined,
   });
   const sharedSync = useSharedThread({
     client, service: sharedEvents, topic: connected ? topic : null, threadId,

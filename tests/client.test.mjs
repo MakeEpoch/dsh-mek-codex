@@ -301,6 +301,50 @@ test('refreshing an open list preserves its scroll region and loaded pages until
   assert.equal(loadMore.disabled, false);
 });
 
+test('Bot creation refreshes an open project after an in-flight list request', async t => {
+  const root = dom(t);
+  Object.defineProperty(document, 'hidden', { value: false, configurable: true });
+  const pending = [];
+  let publish;
+  const api = {
+    ...client,
+    events: async () => ({ streamId: 'fixture', lastSeq: 0, health: { status: 'connected' } }),
+    list: (params, signal) => new Promise(resolve => pending.push({ params, signal, resolve })),
+  };
+  const sharedEvents = { subscribe(_topic, listener) { publish = listener; return () => {}; } };
+  const botChat = { ...meta, id: 'bot-chat', title: 'New Bot chat', updatedAt: 5 };
+  const olderChat = { ...meta, id: 'old-chat', projectId: null, title: 'Older chat' };
+  const batch = (lastSeq, id) => publish('batch', { streamId: 'fixture', lastSeq,
+    events: [{ seq: lastSeq, method: 'thread/created', at: Date.now(), params: { threadId: id } }] });
+
+  await act(async () => root.render(h(Panel, { client: api, sharedEvents })));
+  await act(async () => publish('ready', {}));
+  assert.equal(pending.length, 1);
+  await act(async () => { batch(1, botChat.id); batch(2, 'another-chat'); });
+  assert.equal(pending.length, 1);
+  assert.equal(pending[0].signal.aborted, false);
+  await act(async () => pending[0].resolve({ navigation, data: [meta], nextCursor: 'stale-cursor' }));
+  assert.equal(pending.length, 2);
+  assert.equal(pending[1].params.cursor, undefined);
+  await act(async () => pending[1].resolve({ navigation, data: [botChat, meta], nextCursor: 'page-two' }));
+  assert.deepEqual([...document.querySelectorAll('.cp-thread-title')].map(row => row.textContent), [botChat.title, meta.title]);
+  assert.match(document.querySelector('.cp-group').textContent, /Example project/);
+
+  assert.equal(pending.length, 3);
+  assert.equal(pending[2].params.cursor, 'page-two');
+  await act(async () => pending[2].resolve({ data: [olderChat] }));
+  await click('刷新');
+  assert.equal(pending[3].params.cursor, undefined);
+  await act(async () => pending[3].resolve({ navigation, data: [botChat, meta], nextCursor: 'fresh-page-two' }));
+  assert.equal(pending[4].params.cursor, 'fresh-page-two');
+  await act(async () => pending[4].resolve({ data: [olderChat] }));
+  assert.deepEqual(createListCache(window).read().items.map(item => [item.id, item.projectId]),
+    [[botChat.id, meta.projectId], [meta.id, meta.projectId]]);
+  assert.deepEqual([...document.querySelectorAll('.cp-thread-title')].map(row => row.textContent),
+    [botChat.title, meta.title, olderChat.title]);
+  assert.equal(pending.length, 5);
+});
+
 test('background refresh failure retains cached rows and retry reconciles removals', async t => {
   const root = dom(t); let calls = 0;
   createListCache(window).write([{ ...meta, title: 'Retained cached chat' }], navigation);
@@ -369,6 +413,36 @@ test('successful mutation refresh supersedes a list requested before the mutatio
   assert.equal(state.items[0].title, 'Renamed');
   assert.equal(createListCache(window).read().items[0].title, 'Renamed');
 });
+
+test('background refresh waits for pagination and includes the page that just loaded', async t => {
+  const root = dom(t); let state; const requests = [];
+  const api = { list: (params, signal) => new Promise(resolve => requests.push({ params, signal, resolve })) };
+  function Harness() {
+    const [, setPresence] = React.useState({});
+    state = useSessionList({ client: api, connected: true, query: '', cwd: '', archived: false, setPresence });
+    return null;
+  }
+  const row = (id, title) => ({ ...meta, id, title });
+  await act(async () => root.render(h(Harness)));
+  await act(async () => requests[0].resolve({ data: [row('first', 'First')], navigation, nextCursor: 'page-2' }));
+  await act(async () => { void state.loadMore(); });
+  await act(async () => {
+    const refresh = state.refreshList();
+    assert.equal(state.refreshList(), refresh);
+  });
+  assert.equal(requests.length, 2);
+  assert.equal(requests[1].signal.aborted, false);
+  await act(async () => requests[1].resolve({ data: [row('second', 'Second')], nextCursor: 'page-3' }));
+  assert.deepEqual(state.items.map(item => item.title), ['First', 'Second']);
+  assert.equal(requests[2].params.cursor, undefined);
+  await act(async () => requests[2].resolve({ data: [row('first', 'Updated first')], navigation, nextCursor: 'fresh-page-2' }));
+  assert.equal(requests[3].params.cursor, 'fresh-page-2');
+  await act(async () => requests[3].resolve({ data: [row('second', 'Updated second')], nextCursor: 'fresh-page-3' }));
+  assert.deepEqual(state.items.map(item => item.title), ['Updated first', 'Updated second']);
+  assert.equal(state.cursor, 'fresh-page-3');
+  assert.equal(requests.length, 4);
+});
+
 test('owned conversation renders settings, approvals and restores text and image drafts', async t => {
   const root = dom(t);
   let decide;
@@ -639,6 +713,31 @@ test('operations group by action between visible messages without splitting at h
   assert.equal(document.body.textContent.includes('Available raw content'), false);
 });
 
+test('interleaved sub-agent waits do not split the collapsed activity between progress messages', async t => {
+  const root = dom(t);
+  const command = id => ({ id, type: 'commandExecution', command: `command ${id}`, status: 'completed' });
+  const wait = (id, status) => ({ id, type: 'collabAgentToolCall', tool: 'wait', status: 'completed',
+    receiverThreadIds: ['agent-alpha'], agentsStates: { 'agent-alpha': { status } } });
+  const render = async items => act(async () => root.render(h(TurnBlock, { turn: { status: 'inProgress', items } })));
+  const items = [{ id: 'a', type: 'agentMessage', text: 'First progress report' }, command('1')];
+  await render(items);
+  const activity = document.querySelector('.cp-turn > details');
+  activity.open = true;
+  await render([...items, wait('w', 'running'), command('2')]);
+  assert.equal(document.querySelector('.cp-turn > details'), activity);
+  assert.equal(activity.open, true);
+  assert.equal(activity.querySelector(':scope > summary').textContent, '运行了 2 条命令');
+  assert.equal(activity.querySelector('.cp-collaboration-activity'), null);
+
+  await render([...items, wait('w', 'running'), command('2'), wait('done', 'completed'), command('3'),
+    { id: 'b', type: 'agentMessage', text: 'Next progress report' }]);
+  const blocks = [...document.querySelector('.cp-turn').children];
+  assert.deepEqual(blocks.map(block => block.tagName), ['ARTICLE', 'DETAILS', 'ARTICLE']);
+  assert.equal(activity.querySelector(':scope > summary').textContent, '运行了 3 条命令 · 子代理活动');
+  assert.deepEqual([...activity.querySelectorAll('pre')].map(node => node.textContent), ['command 1', 'command 2', 'command 3']);
+  assert.match(activity.querySelector('.cp-collaboration-event').textContent, /已完成/);
+});
+
 test('reasoning displays only while streaming and disappears on completion, next work and reload', async t => {
   const root = dom(t); let deliver, state;
   const api = { events: (_params, signal) => new Promise((resolve, reject) => {
@@ -781,6 +880,11 @@ test('recent pagination is hidden and paused while the Recent section is collaps
   await click('最近');
   assert.equal(pageRequests, 1);
   assert.equal(document.querySelector('.cp-recent-pagination button').textContent, '加载更多历史聊天');
+  await act(async () => root.render(h(SessionRows, { ...props, paginationError: true })));
+  await act(async () => list.dispatchEvent(new window.Event('scroll')));
+  assert.equal(pageRequests, 1);
+  await click('加载更多历史聊天');
+  assert.equal(pageRequests, 2);
 });
 test('draft text survives switching chats', async t => {
   const root = dom(t);

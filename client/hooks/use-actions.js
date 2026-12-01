@@ -24,7 +24,6 @@ export function useActions({ client, pushNotice, setBusy, setPresence, setOccupi
         setPresence((previous) => ({ ...previous, [threadId]: result.presence }));
         setOccupied((previous) => ({ ...previous, [threadId]: false }));
         setThreadRuntime(threadId, { settings: result.settings ?? null, unsafe: null });
-        pushNotice('已连接，可以继续聊天');
       } catch (cause) {
         if (cause?.code === 'active-writer') {
           setOccupied((previous) => ({ ...previous, [threadId]: true }));

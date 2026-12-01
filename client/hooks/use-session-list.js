@@ -19,16 +19,24 @@ export function useSessionList({ client, connected, query, cwd, archived, setPre
   const [knownCwds, setKnownCwds] = useState(() => [...new Set((initial?.items ?? []).map(item => item.cwd).filter(Boolean))].sort());
   const [knownSources, setKnownSources] = useState(() => [...new Set((initial?.items ?? []).map(item => item.sourceKind).filter(Boolean))].sort());
 
-  const fetchPage = useCallback((nextCursor, { reset, force = false }) => {
+  const fetchPage = useCallback((nextCursor, { reset, force = false, afterPending = false, minimumPages = 1 }) => {
     if (!connected) return Promise.resolve();
     const active = pending.current;
     // Scroll and explicit refresh can fire before React commits state.
-    if (!force && active?.key === key && (active.reset || !reset)) return active.promise;
+    if (!force && active?.key === key) {
+      if (!reset || active.reset && !afterPending) return active.promise;
+      active.refresh ??= active.promise.then(pageCount => {
+        if (pending.current !== active) return;
+        pending.current = null;
+        return fetchPage(null, { reset: true, minimumPages: pageCount });
+      });
+      return active.refresh;
+    }
     active?.controller.abort();
     const gen = ++generation.current;
     const controller = new AbortController();
     const previous = stateRef.current;
-    const pagesToFetch = reset && previous.key === key ? Math.max(1, previous.pageCount) : 1;
+    const pagesToFetch = reset && previous.key === key ? Math.max(minimumPages, previous.pageCount) : 1;
     setState(previous => ({ ...previous, key,
       items: previous.key === key ? previous.items : [],
       cursor: previous.key === key ? previous.cursor : null,
@@ -74,10 +82,12 @@ export function useSessionList({ client, connected, query, cwd, archived, setPre
           for (const thread of data) if (thread.presence) next[thread.id] = thread.presence;
           return next;
         });
+        return reset ? pageCount : previous.pageCount + pageCount;
       } catch (cause) {
         if (gen === generation.current && !controller.signal.aborted) setState(previous => ({ ...previous, loading: false, updating: false, loadingMore: false, error: cause?.message || String(cause) }));
       } finally {
-        if (pending.current === request) pending.current = null;
+        // Keep auto-pagination from taking the pending slot before the queued refresh starts.
+        if (pending.current === request && !request.refresh) pending.current = null;
       }
     })();
     pending.current = request;
@@ -90,7 +100,8 @@ export function useSessionList({ client, connected, query, cwd, archived, setPre
     return () => { generation.current++; pending.current?.controller.abort(); pending.current = null; };
   }, [fetchPage, connected]);
 
-  const refreshList = useCallback(options => fetchPage(null, { reset: true, force: options?.force === true }), [fetchPage]);
+  const refreshList = useCallback(options => fetchPage(null, { reset: true, force: options?.force === true,
+    afterPending: options?.afterPending === true }), [fetchPage]);
   const updateReadState = useCallback((id, readState, expectedRevision) => {
     const changes = pending.current?.changedReadStates;
     const canReplace = previous => !expectedRevision || !previous || previous.revision === expectedRevision;

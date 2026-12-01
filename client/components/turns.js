@@ -6,7 +6,7 @@ import { Icon } from './icon.js';
 import { basename, lowerBound, mergeLiveItems, formatTime } from '../helpers.js';
 import { reasoningHeading, reasoningText } from '../reasoning.js';
 import { ImageAttachment } from './image-attachment.js';
-import { CollaborationActivity, isCollaborationItem } from './collaboration-activity.js';
+import { CollaborationActivity, collaborationRows, isCollaborationItem } from './collaboration-activity.js';
 
 const isImage = part => part?.type === 'localImage' || part?.type === 'image';
 
@@ -75,31 +75,44 @@ function operationRows(item) {
   return [{ verb: label ?? item.type ?? '操作', icon: 'command', subject: item.type === 'mcpToolCall' ? item.tool : undefined }];
 }
 
-function ToolDetail({ item, operations, standalone }) {
-  return h('details', { className: `cp-tool-detail${standalone ? ' cp-tool-standalone' : ''}` },
-    h('summary', null, h('span', { className: 'cp-operation-list' },
-      operations.map(({ verb, icon, subject, path }, index) => {
+function toolDetail(item, operations, standalone, key = item.id) {
+  return h('details', { key, className: `cp-tool-detail${standalone ? ' cp-tool-standalone' : ''}` },
+    h('summary', null,
+      h('span', { className: 'cp-operation-list' }, operations.map(({ verb, icon, subject, path }, index) => {
         const label = item.status === 'completed' && standalone && verb === '运行命令'
           ? completedLabels.get(verb) : statusLabel.get(item.status)?.(verb) ?? verb;
         return h('span', { key: index, className: 'cp-operation-item' }, h(Icon, { name: icon, size: 14 }),
           h('span', { className: 'cp-operation-label', title: path ?? subject },
             label, subject ? ` ${subject}` : '', item.status && !statusLabel.has(item.status) ? ` · ${item.status}` : ''));
-      }))),
+      })),
+      h(Icon, { name: 'chevron', className: 'cp-tool-chevron', size: 12 })),
     h('pre', null, turnItemText(item)));
 }
 
-function ExecutionGroup({ items }) {
-  const operations = items.map(operationRows);
-  if (items.length === 1) return h(ToolDetail, { item: items[0], operations: operations[0], standalone: true });
+function ExecutionGroup({ items, agentItems }) {
+  const tools = items.filter(item => !isCollaborationItem(item));
+  const collaborators = items.filter(isCollaborationItem);
+  const rows = collaborationRows(collaborators);
+  const collaboration = rows.length ? h(CollaborationActivity, { items: collaborators, agentItems, rows }) : null;
+  if (!tools.length) return collaboration;
+  const operations = tools.map(operationRows);
+  if (tools.length === 1 && !collaboration) return toolDetail(tools[0], operations[0], true);
+
   const categories = [...new Map(operations.flat().map(row => [row.group ?? row.verb, row.icon]))];
-  const running = items.some(item => item.status === 'inProgress');
-  const completed = items.every(item => !item.status || item.status === 'completed');
-  const label = categories.map(([category]) => completed ? completedLabels.get(category) ?? category : category).join(' · ');
-  return h('details', { className: 'cp-execution-group' },
+  const running = tools.some(item => item.status === 'inProgress');
+  const completed = tools.every(item => !item.status || item.status === 'completed');
+  const commandsOnly = tools.length > 1 && categories.length === 1 && categories[0][0] === '运行命令';
+  const labels = commandsOnly
+    ? [completed ? `运行了 ${tools.length} 条命令` : `${tools.length} 条命令`]
+    : categories.map(([category]) => completed ? completedLabels.get(category) ?? category : category);
+  if (collaboration) labels.push('子代理活动');
+  if (running) labels.unshift('正在执行');
+  const label = labels.join(' · ');
+  return h('details', { key: tools[0].id, className: 'cp-execution-group' },
     h('summary', null, h(Icon, { name: categories[0]?.[1] ?? 'command', size: 14 }),
-      h('span', { className: 'cp-execution-label', title: label }, running ? `正在执行 · ${label}` : label),
+      h('span', { className: 'cp-execution-label', title: label }, label),
       h(Icon, { name: 'chevron', size: 12 })),
-    items.map((item, index) => h(ToolDetail, { key: item.id ?? index, item, operations: operations[index] })));
+    tools.map((item, index) => toolDetail(item, operations[index], false, item.id ?? index)), collaboration);
 }
 
 export function TurnBlock({ turn, live, plan, working = live }) {
@@ -109,13 +122,12 @@ export function TurnBlock({ turn, live, plan, working = live }) {
     ? items.findLast(item => item.type === 'reasoning' && item.reasoningActive === true)
     : null;
   const summary = reasoningText(activeReasoning?.summary).trim();
-  const blocks = []; let tools = [];
+  const blocks = []; let operations = [];
   const flush = () => {
-    if (tools.length) {
-      const Group = isCollaborationItem(tools[0]) ? CollaborationActivity : ExecutionGroup;
-      blocks.push(h(Group, { key: `tools-${tools[0].id ?? blocks.length}`, items: tools, agentItems: items }));
+    if (operations.length) {
+      blocks.push(h(ExecutionGroup, { key: `tools-${operations[0].id ?? blocks.length}`, items: operations, agentItems: items }));
     }
-    tools = [];
+    operations = [];
   };
   for (const [index, item] of items.entries()) {
     if (item.type === 'reasoning') {
@@ -129,8 +141,7 @@ export function TurnBlock({ turn, live, plan, working = live }) {
     }
     if (item.type === 'sleep') continue;
     if (!['userMessage', 'agentMessage'].includes(item.type)) {
-      if (tools.length && isCollaborationItem(tools[0]) !== isCollaborationItem(item)) flush();
-      tools.push(item);
+      operations.push(item);
       continue;
     }
     const text = turnItemText(item);

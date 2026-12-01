@@ -30,12 +30,13 @@ function setup(t) {
     },
   };
   const sync = { read: async () => ({ observation: { state: 'unknown' }, turns: [] }) };
+  const threadFeed = { recover: () => ({}) };
   function open() {
     const store = new StateStore(dir);
     const handlers = createHandlers(runtime, hub, store, approvals, dir);
-    return { service: createOperationService({ runtime, store, hub, approvals, sync, operations: handlers.operations, handlers }), handlers };
+    return { service: createOperationService({ runtime, store, hub, approvals, sync, operations: handlers.operations, handlers, threadFeed }), handlers };
   }
-  return { ...open(), open, calls, hub, runtime, sync, approvals };
+  return { ...open(), open, calls, hub, runtime, sync, approvals, threadFeed };
 }
 
 const target = { threadId: 'existing-thread' };
@@ -86,6 +87,21 @@ test('an external writer leaves the thread read-only and an ambiguous send is ne
   assert.equal(result.status, 'unknown');
   assert.deepEqual(await f.open().service.send(send), result);
   assert.equal(sends, 1);
+});
+
+test('reads an external writer’s latest exact turn before its progress is saved to history', async t => {
+  const f = setup(t);
+  f.threadFeed.recover = () => ({ snapshot: { observation: { source: 'shared', state: 'running' }, turnIds: ['external-turn'],
+    'turn:external-turn': { id: 'external-turn', status: 'inProgress', itemsView: 'full', items: [
+      { type: 'agentMessage', text: 'Second phase verified' }, { type: 'commandExecution', command: 'internal' },
+    ] },
+  } });
+  assert.deepEqual(await f.service.readTurn({ ...target, turnId: 'external-turn' }), {
+    ...target, turnId: 'external-turn', status: 'inProgress', text: 'Second phase verified', truncated: false,
+  });
+  assert.equal(f.calls.length, 0);
+  assert.equal((await f.service.readTurn({ ...target, turnId: 'thread-turn-1' })).text, 'Tests passed');
+  assert.equal(f.calls.at(-1).method, 'thread/turns/list');
 });
 
 test('the Cordis service is available without a Bot plugin and distinct from browser RPC', async t => {

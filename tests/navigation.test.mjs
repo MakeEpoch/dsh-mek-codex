@@ -271,3 +271,54 @@ test('the first recent page also returns older section chats in native order and
   await handlers.list({ searchTerm: 'older' });
   assert.equal(calls.length, 4);
 });
+
+test('the first page resolves older desktop project members without advancing the recent cursor', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'mek-navigation-project-history-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const file = join(dir, 'state.json');
+  const host = `local:${resolve(process.env.CODEX_HOME || join(homedir(), '.codex'))}`;
+  const assignments = Object.fromEntries([...Array.from({ length: 100 }, (_, i) => `old-${i}`), 'older', 'archived', 'moved', 'projectless']
+    .map(id => [id, { projectKind: 'local', projectId: 'desktop-a' }]));
+  assignments.removed = { projectKind: 'local', projectId: 'missing-project' };
+  await writeFile(file, JSON.stringify({
+    'app-server-project-id-by-legacy-project-id-by-host': { [host]: { 'desktop-a': 'native-a' } },
+    'app-server-projects-migration-by-host': { [host]: { projectsMigrated: true } },
+    'projectless-thread-ids': ['projectless'],
+    'thread-project-assignments': assignments,
+  }));
+  const indexed = new Map([
+    ['older', { id: 'older', projectId: null, updatedAt: 1 }],
+    ['moved', { id: 'moved', projectId: 'native-b', updatedAt: 2 }],
+  ]);
+  const calls = [];
+  const runtime = { isOwned: () => false, owns: new Map(), request: async (method, params) => {
+    if (method === 'project/list') return { data: [{ id: 'native-a', name: 'A' }, { id: 'native-b', name: 'B' }] };
+    if (method === 'threadSection/list') return { data: [] };
+    assert.equal(method, 'thread/list');
+    calls.push(params);
+    if (!params.includedThreadIds) return { data: [{ id: 'recent', updatedAt: 3 }], nextCursor: 'recent-next' };
+    assert.equal(params.archived, false);
+    assert.equal(params.useStateDbOnly, true);
+    assert.ok(params.includedThreadIds.length <= 100);
+    return { data: params.includedThreadIds.flatMap(id => indexed.has(id) ? [indexed.get(id)] : []),
+      readStates: { older: { revision: 'older-read-state' } } };
+  } };
+  const nav = createNavigation(runtime, { globalStateFile: file });
+  const handlers = createHandlers(runtime, { threadState: () => ({}) }, { get: () => ({}) }, null, dir, nav);
+  const page = await handlers.list({ limit: 1 });
+  assert.equal(page.nextCursor, 'recent-next');
+  assert.equal(page.rawCount, 1);
+  assert.deepEqual(page.data.map(row => [row.id, row.projectId, row.projectMembership]), [
+    ['recent', null, 'unknown'], ['older', 'native-a', 'desktop'], ['moved', 'native-b', 'app-server'],
+  ]);
+  assert.equal(page.data[1].readState.revision, 'older-read-state');
+  assert.deepEqual(buildSessionRows(page.data, { navigation: page.navigation }).map(row => row.label ?? row.thread.id),
+    ['项目', 'A', 'older', 'B', 'moved', '最近', 'recent']);
+  const requested = calls.flatMap(params => params.includedThreadIds ?? []);
+  assert.equal(requested.length, 103);
+  assert.ok(!requested.includes('projectless') && !requested.includes('removed'));
+  await handlers.list({ cursor: page.nextCursor });
+  await handlers.list({ archived: true });
+  await handlers.list({ searchTerm: 'older' });
+  assert.equal(calls.filter(params => params.includedThreadIds).length, 2);
+});

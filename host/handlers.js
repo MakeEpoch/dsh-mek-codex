@@ -525,7 +525,7 @@ export function createHandlers(runtime, hub, store, approvals, stateDir, navigat
 
   /* ---- lifecycle: create / rename / archive / unarchive / delete ---- */
 
-  async function startThread(payload) {
+  async function startThread(payload, fromBot = false) {
     const cwd = String(payload?.cwd ?? '').trim();
     if (!cwd || !isAbsolute(cwd)) throw badRequest('工作目录 cwd 必须是绝对路径');
     const params = { cwd, ephemeral: false };
@@ -534,6 +534,10 @@ export function createHandlers(runtime, hub, store, approvals, stateDir, navigat
       const project = snapshot?.value.projects.find(project => project.id === payload.projectId && project.nativeId);
       if (!project) throw badRequest('项目不存在或当前 Codex 版本不支持此项目', 'unknown-project');
       params.projectId = project.nativeId;
+    } else if (fromBot) {
+      const snapshot = await navigation?.snapshot({ fresh: true });
+      const projectId = snapshot?.projectIdForRoot(cwd);
+      if (projectId) params.projectId = projectId;
     }
     if (payload.model) params.model = String(payload.model);
     if (payload.approvalPolicy) params.approvalPolicy = payload.approvalPolicy;
@@ -545,6 +549,7 @@ export function createHandlers(runtime, hub, store, approvals, stateDir, navigat
     runtime.owns.set(threadId, { resumedAt: Date.now(), cwd: result.thread.cwd ?? cwd, ...settings, newThread: result.thread });
     store.set(threadId, { resumeSafe: true, owner: 'panel', createdByPanel: true });
     hub.push('presence/changed', { threadId, presence: presenceOf(threadId) });
+    if (fromBot) hub.push('thread/created', { threadId });
     return { thread: mapThread(result.thread), settings, presence: presenceOf(threadId) };
   }
 
@@ -581,7 +586,8 @@ export function createHandlers(runtime, hub, store, approvals, stateDir, navigat
   }
 
   return {
-    operations: { mutate, presenceOf, resumeThread, sendTurn, steerTurn, interruptTurn, reconcile },
+    operations: { mutate, presenceOf, resumeThread, sendTurn, steerTurn, interruptTurn, reconcile,
+      startBotThread: payload => startThread(payload, true) },
     health: () => runtime.snapshot(),
     restart: () => runtime.restart(),
     'release.all': releaseAll,
