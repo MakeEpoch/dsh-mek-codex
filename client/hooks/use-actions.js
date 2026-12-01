@@ -93,7 +93,7 @@ export function useActions({ client, pushNotice, setBusy, setPresence, setOccupi
       try {
         await (unarchive ? client.unarchive({ threadId }) : client.archive({ threadId }));
         pushNotice(unarchive ? '已取消归档' : '已归档');
-        if (!unarchive) setSelectedId(null);
+        if (!unarchive) setSelectedId(previous => previous === threadId ? null : previous);
         void refreshList({ force: true });
       } catch (cause) {
         pushNotice(`${unarchive ? '取消归档' : '归档'}失败：${cause?.message || cause}`);
@@ -101,6 +101,19 @@ export function useActions({ client, pushNotice, setBusy, setPresence, setOccupi
     },
     [client, refreshList, pushNotice],
   );
+
+  const pinThread = useCallback(async (threadId, pinned) => {
+    setBusy(true);
+    try {
+      await client.pin({ threadId, pinned });
+      await refreshList({ force: true });
+      pushNotice(pinned ? '已置顶聊天' : '已取消置顶');
+    } catch (cause) {
+      pushNotice(`${pinned ? '置顶' : '取消置顶'}失败：${cause?.message || cause}`);
+    } finally {
+      setBusy(false);
+    }
+  }, [client, refreshList, pushNotice, setBusy]);
 
   const deleteThread = useCallback(
     async (threadId) => {
@@ -290,5 +303,5 @@ export function useActions({ client, pushNotice, setBusy, setPresence, setOccupi
     }
   }, [client, pushNotice]);
 
-  return { resume, release, createThread, renameThread, archiveThread, deleteThread, sendMessage, steer, interrupt, queueAdd, queueList, reconcile, applySettings, decide, releaseRuntime };
+  return { resume, release, createThread, renameThread, archiveThread, pinThread, deleteThread, sendMessage, steer, interrupt, queueAdd, queueList, reconcile, applySettings, decide, releaseRuntime };
 }

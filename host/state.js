@@ -24,8 +24,15 @@ export class StateStore {
 
   set(threadId, patch) {
     if (this.loadError) throw new Error(`Safety state unavailable: ${this.loadError.message}`);
-    this.data.threads[threadId] = { ...(this.data.threads[threadId] ?? {}), ...patch, updatedAt: Date.now() };
-    this.save();
+    const previous = this.data.threads[threadId];
+    this.data.threads[threadId] = { ...previous, ...patch, updatedAt: Date.now() };
+    try {
+      this.save();
+    } catch (error) {
+      if (previous) this.data.threads[threadId] = previous;
+      else delete this.data.threads[threadId];
+      throw error;
+    }
     return this.data.threads[threadId];
   }
 

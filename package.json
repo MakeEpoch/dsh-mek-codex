@@ -1,6 +1,6 @@
 {
   "name": "dsh-mek-codex",
-  "version": "0.2.9",
+  "version": "0.2.10",
   "description": "MakeEpoch Codex integration for DSH: conversations, streaming and approvals",
   "type": "module",
   "main": "./host/index.js",

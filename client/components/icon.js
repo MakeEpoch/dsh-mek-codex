@@ -3,6 +3,11 @@ const h = React.createElement;
 const paths = {
   folder: 'M3 7V5a1 1 0 0 1 1-1h5l2 2h9a1 1 0 0 1 1 1v12H3V7Z M3 9h18',
   file: 'M6 3h8l4 4v14H6V3ZM14 3v5h4M9 12h6M9 16h6',
+  archive: 'M4 4h16v4H4V4ZM6 8v12h12V8M10 12h4',
+  unarchive: 'M4 4h16v4H4V4ZM6 8v12h12V8m-9 6 3-3 3 3m-3-3v6',
+  pin: 'm15.5 3.5 5 5-3 1-2 5.5 1 2-1.5 1.5-10-10L7.5 7l2 1 5-2 1-2.5ZM10 14l-6 6',
+  unpin: 'm15.5 3.5 5 5-3 1-1 2.5M7.5 7l2 1 2-1m-5 3.5 8.5 8.5 1.5-1.5-1-2m-5.5-1.5-6 6M3 3l18 18',
+  sections: 'M8 6h12M8 12h12M8 18h12M4 6h.01M4 12h.01M4 18h.01',
   plus: 'M12 5v14M5 12h14',
   search: 'M20 20l-5-5 M17 10a7 7 0 1 1-14 0 7 7 0 0 1 14 0',
   edit: 'M14 5l5 5M4 20l5-1L21 7l-4-4L5 15l-1 5Z',

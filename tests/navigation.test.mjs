@@ -58,6 +58,11 @@ test('explicit projectless threads override old desktop assignments', () => {
 test('server project deletion cannot resurrect a migrated legacy project', () => {
   assert.equal(mergeNavigation([],[],desktop).projects.length,0);
   assert.equal(mergeNavigation(null,[],desktop).projects.length,3);
+  const mixed = { ...desktop, projectsMigrated: false, projects: [
+    ...desktop.projects,
+    { id: 'legacy', nativeId: null, name: 'Legacy', roots: [] },
+  ] };
+  assert.deepEqual(mergeNavigation([], [], mixed).projects.map(project => project.id), ['legacy']);
 });
 test('unknown and temporary chats appear in recent without fake directory projects', () => {
   const threads = [
@@ -113,6 +118,73 @@ test('navigation adapter only reads metadata, caches native calls, and excludes 
   assert.equal(first,second); assert.equal(calls,2); assert.equal((await service.snapshot()),first);
   assert.equal(JSON.stringify(first.value).includes('never-return-this'),false);
   assert.equal(await readFile(file,'utf8'),before);
+  service.invalidate();
+  assert.notEqual(await service.snapshot(), first);
+  assert.equal(calls, 4);
+});
+
+test('project edit and removal use native references and invalidate navigation', async () => {
+  const calls = [];
+  let invalidated = 0;
+  const navigation = { snapshot: async () => ({ value: { projects: [
+    { id: 'native', nativeId: 'native-project' }, { id: 'legacy', nativeId: null },
+  ] } }), invalidate: () => { invalidated++; } };
+  const runtime = { request: async (method, params) => {
+    calls.push([method, params]);
+    return method === 'project/update' ? { project: { name: params.name, roots: params.roots } } : {};
+  } };
+  const handlers = createHandlers(runtime, {}, {}, null, null, navigation);
+  await assert.rejects(handlers['project.edit']({ projectId: 'legacy', name: 'New' }), { code: 'unknown-project' });
+  await assert.rejects(handlers['project.edit']({ projectId: 'native', roots: ['relative'] }), /绝对路径/);
+  const project = await handlers['project.edit']({ projectId: 'native', name: ' New ', roots: ['/repo', '/other directory'] });
+  assert.deepEqual(project, { project: { id: 'native', nativeId: 'native-project', name: 'New', roots: ['/repo', '/other directory'] } });
+  assert.deepEqual(await handlers['project.remove']({ projectId: 'native' }), { projectId: 'native', removed: true });
+  assert.deepEqual(calls, [
+    ['project/update', { projectId: 'native-project', name: 'New', roots: [{ path: '/repo' }, { path: '/other directory' }] }],
+    ['project/delete', { projectId: 'native-project' }],
+  ]);
+  assert.equal(invalidated, 2);
+});
+
+test('project archive walks native pages before mutation, skips active subtrees and reports retryable failures', async () => {
+  const calls = [];
+  const archived = new Set();
+  const projectId = 'native';
+  const thread = (id, type = 'idle') => ({ id, projectId, status: { type } });
+  const navigation = { snapshot: async () => ({ value: { projects: [{ id: projectId, nativeId: projectId }] } }) };
+  const runtime = { owns: new Map(), isOwned: () => false, request: async (method, params) => {
+    calls.push([method, params]);
+    if (method === 'thread/list') {
+      assert.equal(params.archived, false);
+      assert.deepEqual(params.modelProviders, []);
+      if (params.ancestorThreadId) {
+        assert.ok(params.sourceKinds.includes('subAgentThreadSpawn'));
+        return { data: params.ancestorThreadId === 'parent' ? [thread('child', 'active')] : [] };
+      }
+      assert.equal(params.projectId, projectId);
+      if (!params.cursor) return { data: [thread('done'), thread('active'), thread('parent')].filter(t => !archived.has(t.id)), nextCursor: 'next' };
+      return { data: [thread('external'), thread('failed'), thread('moved')] };
+    }
+    if (method === 'thread/read') {
+      if (params.threadId === 'moved') return { thread: { ...thread('moved'), projectId: 'other' } };
+      return { thread: thread(params.threadId, params.threadId === 'active' ? 'active' : 'idle') };
+    }
+    assert.equal(method, 'thread/archive');
+    if (params.threadId === 'failed') throw Object.assign(new Error('try again'), { code: 'unavailable' });
+    archived.add(params.threadId);
+    return {};
+  } };
+  const localActivity = { inspect: async thread => thread.id === 'external' ? { turnId: 'turn' } : null };
+  const handlers = createHandlers(runtime, { threadState: () => ({}) }, {}, null, null, navigation, null, localActivity);
+  const result = await handlers['project.archiveChats']({ projectId });
+  assert.deepEqual(result, { projectId, archived: 1, skippedRunning: 3, failed: [
+    { threadId: 'failed', code: 'unavailable', message: 'try again' },
+    { threadId: 'moved', code: 'project-changed', message: '聊天已移出该项目' },
+  ] });
+  assert.deepEqual(calls.slice(0, 2).map(([method, params]) => [method, params.cursor]), [['thread/list', undefined], ['thread/list', 'next']]);
+  const retried = await handlers['project.archiveChats']({ projectId });
+  assert.equal(retried.archived, 0);
+  assert.equal(calls.filter(([method, params]) => method === 'thread/archive' && params.threadId === 'done').length, 1);
 });
 
 test('search with no matches leaves no empty project or section headers',()=>{

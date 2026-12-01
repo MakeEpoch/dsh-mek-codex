@@ -9,7 +9,7 @@ export function useSessionList({ client, connected, query, cwd, archived, setPre
   const [initial] = useState(() => cache.read());
   const [state, setState] = useState(() => ({
     key, items: isDefault ? initial?.items ?? [] : [], navigation: initial?.navigation ?? null,
-    cursor: null, loading: !(isDefault && initial), updating: false, loadingMore: false,
+    cursor: null, pageCount: 0, loading: !(isDefault && initial), updating: false, loadingMore: false,
     error: '', stale: Boolean(isDefault && initial), ready: false,
   }));
   const stateRef = useRef(state);
@@ -27,18 +27,29 @@ export function useSessionList({ client, connected, query, cwd, archived, setPre
     active?.controller.abort();
     const gen = ++generation.current;
     const controller = new AbortController();
+    const previous = stateRef.current;
+    const pagesToFetch = reset && previous.key === key ? Math.max(1, previous.pageCount) : 1;
     setState(previous => ({ ...previous, key,
       items: previous.key === key ? previous.items : [],
-      cursor: reset ? null : previous.cursor,
+      cursor: previous.key === key ? previous.cursor : null,
+      pageCount: previous.key === key ? previous.pageCount : 0,
       loading: reset && (previous.key !== key || !previous.items.length && !previous.navigation),
       updating: reset, loadingMore: !reset, error: '',
     }));
     const request = { key, reset, controller, changedReadStates: new Map() };
     request.promise = (async () => {
       try {
-        const result = await Promise.resolve().then(() => controller.signal.aborted ? null : client.list({ cursor: nextCursor ?? undefined, limit: PAGE_SIZE, searchTerm: query || undefined, cwd: cwd || undefined, archived }, controller.signal));
-        if (gen !== generation.current || controller.signal.aborted) return;
-        const data = Array.isArray(result.data) ? result.data : [];
+        const data = [];
+        let firstPage, pageCount = 0, cursor = nextCursor;
+        // Refresh the loaded extent with fresh cursors, then replace it in one update.
+        do {
+          const result = await Promise.resolve().then(() => controller.signal.aborted ? null : client.list({ cursor: cursor ?? undefined, limit: PAGE_SIZE, searchTerm: query || undefined, cwd: cwd || undefined, archived }, controller.signal));
+          if (gen !== generation.current || controller.signal.aborted) return;
+          firstPage ??= result;
+          if (Array.isArray(result.data)) data.push(...result.data);
+          cursor = result.nextCursor;
+          pageCount++;
+        } while (cursor && pageCount < pagesToFetch);
         setState(previous => {
           const map = new Map((reset ? [] : previous.items).map(thread => [thread.id, thread]));
           for (const thread of data) {
@@ -51,10 +62,11 @@ export function useSessionList({ client, connected, query, cwd, archived, setPre
             map.set(thread.id, request.changedReadStates.has(thread.id)
               ? { ...row, readState: request.changedReadStates.get(thread.id) } : row);
           }
-          return { ...previous, key, items: [...map.values()], navigation: result.navigation ?? previous.navigation,
-            cursor: result.nextCursor ?? null, loading: false, updating: false, loadingMore: false, error: '', stale: false, ready: true };
+          return { ...previous, key, items: [...map.values()], navigation: firstPage.navigation ?? previous.navigation,
+            cursor: cursor ?? null, pageCount: reset ? pageCount : previous.pageCount + pageCount,
+            loading: false, updating: false, loadingMore: false, error: '', stale: false, ready: true };
         });
-        if (reset && isDefault) cache.write(data, result.navigation ?? stateRef.current.navigation);
+        if (reset && isDefault) cache.write(firstPage.data, firstPage.navigation ?? stateRef.current.navigation);
         setKnownCwds(previous => [...new Set([...previous, ...data.map(thread => thread.cwd).filter(Boolean)])].sort());
         setKnownSources(previous => [...new Set([...previous, ...data.map(thread => thread.sourceKind).filter(Boolean)])].sort());
         setPresence(previous => {

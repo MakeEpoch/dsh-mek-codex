@@ -4,6 +4,9 @@ import { randomUUID } from 'node:crypto';
 import { badRequest, clampLimit, mapThread, messageInput } from './helpers.js';
 import { MAX_PAGE, MAX_TURNS_PAGE, MAX_BODY_BYTES } from './constants.js';
 import { readTurnPage } from './turn-history.js';
+import { classifyPinnedThread, createThreadPin, localPinnedIds } from './thread-pin.js';
+
+const ALL_THREAD_SOURCES = ['cli', 'vscode', 'exec', 'appServer', 'subAgent', 'subAgentReview', 'subAgentCompact', 'subAgentThreadSpawn', 'subAgentOther', 'unknown'];
 
 function threadSettings(result, defaults = {}) {
   const settings = { ...defaults, ...result?.settings };
@@ -16,6 +19,15 @@ function threadSettings(result, defaults = {}) {
 
 export function createHandlers(runtime, hub, store, approvals, stateDir, navigation, observer, localActivity) {
   const sending = new Set();
+  const changingProjects = new Set();
+  const pinThread = createThreadPin({ runtime, navigation, store });
+  const mutations = new Set();
+  async function mutate(threadId, run) {
+    if (mutations.has(threadId)) throw badRequest('此会话正在处理另一项操作，请稍后再试', sending.has(threadId) ? 'send-in-progress' : 'thread-busy');
+    mutations.add(threadId);
+    try { return await run(); } finally { mutations.delete(threadId); }
+  }
+  const serialized = handler => payload => mutate(String(payload?.threadId ?? ''), () => handler(payload));
   function presenceOf(threadId) {
     const state = hub.threadState(threadId);
     const record = store.get(threadId);
@@ -45,12 +57,14 @@ export function createHandlers(runtime, hub, store, approvals, stateDir, navigat
     const nav = await navigation?.snapshot();
     params.sortKey = nav?.value.chatSort ?? 'updated_at';
     const firstUnfilteredPage = !params.cursor && !params.searchTerm && !params.cwd && !params.archived;
-    const [result, sidebar] = await Promise.all([
+    const pinIds = localPinnedIds(store);
+    const [result, sidebar, localPins] = await Promise.all([
       runtime.request('thread/list', params),
       firstUnfilteredPage ? nav?.sidebarThreads?.() : null,
+      firstUnfilteredPage && pinIds.length ? listLocalPins(pinIds) : [],
     ]);
     const raw = Array.isArray(result?.data) ? result.data : [];
-    const listed = [...raw, ...(sidebar ?? []).map(({ thread }) => thread)];
+    const listed = [...raw, ...(sidebar ?? []).map(({ thread }) => thread), ...localPins.map(({ thread }) => thread)];
     for (const thread of listed) {
       const owned = runtime.owns.get(thread?.id);
       if (owned?.newThread) delete owned.newThread;
@@ -61,21 +75,36 @@ export function createHandlers(runtime, hub, store, approvals, stateDir, navigat
     const sidebarPositions = new Map((sidebar ?? [])
       .filter(({ sectionPosition }) => sectionPosition != null)
       .map(({ thread, sectionPosition }) => [thread.id, sectionPosition]));
-    const sidebarReadStates = new Map((sidebar ?? []).map(({ thread, readState }) => [thread.id, readState]));
+    const sidebarReadStates = new Map([...localPins, ...(sidebar ?? [])].map(({ thread, readState }) => [thread.id, readState]));
     const seen = new Set();
     const data = [];
     for (const thread of [...newThreads, ...listed]) {
       if (!thread?.id || seen.has(thread.id)) continue;
       seen.add(thread.id);
       data.push({
-        ...mapThread(thread), ...(nav?.classify(thread) ?? {}),
+        ...mapThread(thread), ...classifyPinnedThread(thread, nav?.classify(thread), store),
         readState: result?.readStates?.[thread.id] ?? sidebarReadStates.get(thread.id) ?? null,
         sectionPosition: sidebarPositions.get(thread.id) ?? null,
         presence: presenceOf(thread.id),
         ...(unlisted.has(thread.id) ? { unlisted: true } : {}),
       });
     }
-    return { data, nextCursor: result?.nextCursor ?? null, rawCount: raw.length, ...(nav ? { navigation: nav.value } : {}) };
+    const navigationValue = nav && { ...nav.value, pinThreadOrder: [...new Set([...(nav.value.pinThreadOrder ?? []), ...pinIds])] };
+    return { data, nextCursor: result?.nextCursor ?? null, rawCount: raw.length, ...(navigationValue ? { navigation: navigationValue } : {}) };
+  }
+
+  async function listLocalPins(ids) {
+    const pages = [];
+    for (let start = 0; start < ids.length; start += MAX_PAGE) {
+      const includedThreadIds = ids.slice(start, start + MAX_PAGE);
+      pages.push((async () => {
+        const result = await runtime.request('thread/list', { includedThreadIds, archived: false, limit: includedThreadIds.length, useStateDbOnly: true });
+        const wanted = new Set(includedThreadIds);
+        return (Array.isArray(result?.data) ? result.data : []).filter(thread => wanted.has(thread?.id))
+          .map(thread => ({ thread, readState: result.readStates?.[thread.id] }));
+      })());
+    }
+    return (await Promise.allSettled(pages)).flatMap(page => page.status === 'fulfilled' ? page.value : []);
   }
 
   async function listTurns(payload) {
@@ -106,7 +135,7 @@ export function createHandlers(runtime, hub, store, approvals, stateDir, navigat
     const result = await runtime.request('thread/read', { threadId, includeTurns: false });
     if (!result?.thread) throw badRequest('线程不存在');
     const nav = await navigation?.snapshot();
-    const meta = { ...mapThread(result.thread), ...(nav?.classify(result.thread) ?? {}) };
+    const meta = { ...mapThread(result.thread), ...classifyPinnedThread(result.thread, nav?.classify(result.thread), store) };
     let count = 0;
     let cursor = null;
     let pages = 0;
@@ -221,7 +250,7 @@ export function createHandlers(runtime, hub, store, approvals, stateDir, navigat
     return { released, snapshot };
   }
 
-  async function sendTurn(payload) {
+  async function sendTurn(payload, receipt) {
     const threadId = String(payload?.threadId ?? '');
     const text = String(payload?.text ?? '');
     if (!threadId) throw badRequest('缺少 threadId');
@@ -235,14 +264,19 @@ export function createHandlers(runtime, hub, store, approvals, stateDir, navigat
         throw badRequest(record.lastTurnId ? '上一轮已发送，尚未核实结束；请使用补充、排队或「刷新核对」' : '上一次发送结果未确认（unsafe）：请先「刷新核对」，本面板不会自动重发', 'unsafe');
       }
       if (!runtime.isOwned(threadId)) throw badRequest('请先进入会话', 'not-owned');
-      store.set(threadId, { resumeSafe: false, lastTurnId: null, pendingText: text, completionTurnId: null, unsafeAt: Date.now() });
+      if (receipt && (hub.threadState(threadId).running || hub.threadState(threadId).threadStatus === 'active')) {
+        throw badRequest('会话正在运行，请对当前轮次追加指令或等待完成', 'turn-active');
+      }
+      const requestReceipts = receipt ? { ...record.requestReceipts, [receipt.requestId]: receipt } : null;
+      store.set(threadId, { resumeSafe: false, lastTurnId: null, pendingText: receipt ? '' : text, completionTurnId: null, unsafeAt: Date.now(), ...(requestReceipts ? { requestReceipts } : {}) });
       hub.push('presence/changed', { threadId, presence: presenceOf(threadId) });
       try {
         const result = await runtime.request('turn/start', { threadId, input }, 60_000);
         const turnId = result?.turn?.id ?? null;
         if (!turnId) throw new Error('turn/start 未返回轮次 ID');
         const completed = Boolean(turnId && store.get(threadId).completionTurnId === turnId);
-        store.set(threadId, { lastTurnId: turnId, resumeSafe: completed });
+        store.set(threadId, { lastTurnId: turnId, resumeSafe: completed,
+          ...(requestReceipts ? { requestReceipts: { ...requestReceipts, [receipt.requestId]: { ...receipt, turnId } } } : {}) });
         hub.push('presence/changed', { threadId, presence: presenceOf(threadId) });
         return { turnId, resumeSafe: completed };
       } catch (error) {
@@ -284,6 +318,7 @@ export function createHandlers(runtime, hub, store, approvals, stateDir, navigat
     if (!runtime.isOwned(threadId)) throw badRequest('尚未接入该会话', 'not-owned');
     const state = hub.threadState(threadId);
     if (!state.turnId || !state.running) throw badRequest('当前没有运行中的轮次，无法插话', 'no-active-turn');
+    if (payload.expectedTurnId && payload.expectedTurnId !== state.turnId) throw badRequest('当前轮次已改变，请刷新后再操作', 'stale-turn');
     const result = await runtime.request(
       'turn/steer',
       { threadId, expectedTurnId: state.turnId, input },
@@ -297,7 +332,8 @@ export function createHandlers(runtime, hub, store, approvals, stateDir, navigat
     if (!threadId) throw badRequest('缺少 threadId');
     if (!runtime.isOwned(String(payload.threadId))) throw badRequest('尚未接入该会话', 'not-owned');
     const state = hub.threadState(threadId);
-    if (!state.turnId) throw badRequest('当前没有运行中的轮次', 'no-active-turn');
+    if (!state.turnId || (payload.expectedTurnId && !state.running)) throw badRequest('当前没有运行中的轮次', 'no-active-turn');
+    if (payload.expectedTurnId && payload.expectedTurnId !== state.turnId) throw badRequest('当前轮次已改变，请刷新后再操作', 'stale-turn');
     await runtime.request('turn/interrupt', { threadId, turnId: state.turnId }, 30_000);
     return { turnId: state.turnId };
   }
@@ -387,6 +423,106 @@ export function createHandlers(runtime, hub, store, approvals, stateDir, navigat
     return { path: file, name: safeName, size: buffer.length };
   }
 
+  async function changeProject(payload, action) {
+    const projectId = payload?.projectId;
+    const snapshot = await navigation?.snapshot();
+    const project = snapshot?.value.projects.find(project => project.id === projectId && project.nativeId);
+    if (!project) throw badRequest('项目不存在或当前 Codex 版本不支持此项目', 'unknown-project');
+    if (changingProjects.has(project.nativeId)) throw badRequest('项目正在处理其他操作，请稍后重试', 'project-busy');
+    changingProjects.add(project.nativeId);
+    try {
+      return await action(project);
+    } finally {
+      changingProjects.delete(project.nativeId);
+    }
+  }
+
+  async function editProject(payload) {
+    return changeProject(payload, async project => {
+      const params = { projectId: project.nativeId };
+      if (payload.name !== undefined) {
+        if (typeof payload.name !== 'string' || !payload.name.trim()) throw badRequest('项目名称不能为空');
+        params.name = payload.name.trim();
+      }
+      if (payload.roots !== undefined) {
+        if (!Array.isArray(payload.roots) || payload.roots.some(path => typeof path !== 'string' || !isAbsolute(path) || path.includes('\0'))) {
+          throw badRequest('项目目录必须是绝对路径');
+        }
+        params.roots = payload.roots.map(path => ({ path }));
+      }
+      if (params.name === undefined && params.roots === undefined) throw badRequest('缺少项目名称或目录');
+      const result = await runtime.request('project/update', params);
+      const { name, roots } = result.project;
+      navigation.invalidate?.();
+      return { project: { id: project.id, nativeId: project.nativeId, name, roots: roots.map(root => root.path) } };
+    });
+  }
+
+  async function removeProject(payload) {
+    return changeProject(payload, async project => {
+      // Codex clears project membership without deleting member threads or their working directories.
+      await runtime.request('project/delete', { projectId: project.nativeId });
+      navigation.invalidate?.();
+      return { projectId: project.id, removed: true };
+    });
+  }
+
+  async function collectArchiveCandidates(filter) {
+    const threads = new Map();
+    const seen = new Set();
+    let cursor;
+    do {
+      const result = await runtime.request('thread/list', {
+        ...filter, archived: false, modelProviders: [], limit: MAX_PAGE, ...(cursor ? { cursor } : {}),
+      });
+      if (!Array.isArray(result?.data)) throw badRequest('无法读取完整的项目聊天列表，请重试', 'project-list-incomplete');
+      for (const thread of result.data) if (thread?.id) threads.set(thread.id, thread);
+      cursor = result.nextCursor;
+      if (cursor && seen.has(cursor)) throw badRequest('无法读取完整的项目聊天列表，请重试', 'project-list-incomplete');
+      if (cursor) seen.add(cursor);
+    } while (cursor);
+    return [...threads.values()];
+  }
+
+  async function runningForArchive(thread) {
+    const { id, status } = thread;
+    if (status?.type === 'active' || hub.threadState(id).running || sending.has(id)) return true;
+    if (runtime.isOwned(id)) return store.get(id).resumeSafe === false;
+    const shared = await observer?.request('thread/read', { threadId: id, includeTurns: false }).catch(() => null);
+    return shared?.thread?.status?.type === 'active' || Boolean(await localActivity?.inspect(thread));
+  }
+
+  async function archiveProjectChats(payload) {
+    return changeProject(payload, async project => {
+      // Gather the entire snapshot before modifying it so cursors remain valid.
+      const threads = await collectArchiveCandidates({ projectId: project.nativeId });
+      const result = { projectId: project.id, archived: 0, skippedRunning: 0, failed: [] };
+      for (const { id } of threads) {
+        try {
+          const { thread } = await runtime.request('thread/read', { threadId: id, includeTurns: false });
+          if (thread?.projectId !== project.nativeId) throw badRequest('聊天已移出该项目', 'project-changed');
+          let running = await runningForArchive(thread);
+          if (!running) {
+            // Native archive also archives spawned descendants, even when they are outside the sidebar.
+            const descendants = await collectArchiveCandidates({ ancestorThreadId: id, sourceKinds: ALL_THREAD_SOURCES });
+            for (const descendant of descendants) {
+              if (await runningForArchive(descendant)) { running = true; break; }
+            }
+          }
+          if (running) result.skippedRunning++;
+          else {
+            await archiveThread({ threadId: id });
+            result.archived++;
+          }
+        } catch (error) {
+          result.failed.push({ threadId: id, code: String(error?.code ?? 'archive-failed'), message: String(error?.message ?? error) });
+        }
+      }
+      if (result.archived) navigation.invalidate?.();
+      return result;
+    });
+  }
+
   /* ---- lifecycle: create / rename / archive / unarchive / delete ---- */
 
   async function startThread(payload) {
@@ -445,6 +581,7 @@ export function createHandlers(runtime, hub, store, approvals, stateDir, navigat
   }
 
   return {
+    operations: { mutate, presenceOf, resumeThread, sendTurn, steerTurn, interruptTurn, reconcile },
     health: () => runtime.snapshot(),
     restart: () => runtime.restart(),
     'release.all': releaseAll,
@@ -453,24 +590,28 @@ export function createHandlers(runtime, hub, store, approvals, stateDir, navigat
     read: readThreadMeta,
     'read.mark': markRead,
     models: listModels,
-    settings: updateSettings,
-    resume: resumeThread,
-    release: releaseThread,
-    send: sendTurn,
-    steer: steerTurn,
-    interrupt: interruptTurn,
-    'queue.add': queueAdd,
+    settings: serialized(updateSettings),
+    resume: serialized(resumeThread),
+    release: serialized(releaseThread),
+    send: serialized(sendTurn),
+    steer: serialized(steerTurn),
+    interrupt: serialized(interruptTurn),
+    'queue.add': serialized(queueAdd),
     'queue.list': queueList,
     eventBatch,
     events: pollEvents,
     presence: presencePayload,
-    reconcile,
+    reconcile: serialized(reconcile),
     'approval.decide': approvalDecide,
     'upload.image': uploadImage,
+    'project.edit': editProject,
+    'project.remove': removeProject,
+    'project.archiveChats': archiveProjectChats,
+    'thread.pin': serialized(pinThread),
     start: startThread,
     rename: renameThread,
-    archive: archiveThread,
-    unarchive: unarchiveThread,
-    remove: deleteThread,
+    archive: serialized(archiveThread),
+    unarchive: serialized(unarchiveThread),
+    remove: serialized(deleteThread),
   };
 }

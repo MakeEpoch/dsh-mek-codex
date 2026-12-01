@@ -11,7 +11,7 @@ import { Conversation } from '../client/conversation.js';
 import { ApprovalCard } from '../client/components/approval.js';
 import { useEvents } from '../client/hooks/use-events.js';
 import { mergeLiveItems } from '../client/helpers.js';
-import { TurnBlock } from '../client/components/turns.js';
+import { TurnBlock, TurnList } from '../client/components/turns.js';
 import { createListCache } from '../client/list-cache.js';
 import { useSessionList } from '../client/hooks/use-session-list.js';
 import { useConversationSync, mergeRecentTurns } from '../client/hooks/use-conversation-sync.js';
@@ -247,7 +247,7 @@ test('cached list renders before health and fresh data replaces it without hidin
   assert.equal(requests, 0);
   assert.equal(document.querySelector('.cp-thread-title').textContent, 'Cached title');
   assert.equal(document.querySelector('.cp-thread [aria-label="运行中"]'), null);
-  assert.match(document.querySelector('.cp-list-status').textContent, /已显示上次列表/);
+  assert.match(document.querySelector('.cp-sidebar-footer .cp-list-status').textContent, /已显示上次列表/);
   await act(async () => healthReady({ status: 'connected' }));
   assert.equal(requests, 1);
   const originalList = document.querySelector('.cp-list-scroll');
@@ -264,6 +264,43 @@ test('cached list renders before health and fresh data replaces it without hidin
   assert.ok(document.querySelector('[aria-label="切换聊天列表"]'));
 });
 
+test('refreshing an open list preserves its scroll region and loaded pages until fresh rows are ready', async t => {
+  const root = dom(t);
+  const pending = [];
+  const api = { ...client, list: params => new Promise(resolve => pending.push({ params, resolve })) };
+  const page = (start, prefix) => Array.from({ length: 20 }, (_, offset) => {
+    const index = start + offset;
+    return { id: `chat-${index}`, title: `${prefix} ${index}`, updatedAt: 1000 - index, cwd: meta.cwd };
+  });
+  await act(async () => root.render(h(Panel, { client: api })));
+  await act(async () => pending[0].resolve({ data: page(0, 'Old'), nextCursor: 'old-page-2' }));
+  await click('加载更多历史聊天');
+  assert.equal(pending[1].params.cursor, 'old-page-2');
+  await act(async () => pending[1].resolve({ data: page(20, 'Old'), nextCursor: 'old-page-3' }));
+  const list = document.querySelector('.cp-list-scroll');
+  const loadMore = document.querySelector('.cp-load-more');
+  const height = list.firstChild.style.height;
+  list.scrollTop = 330;
+  await click('刷新');
+  assert.equal(pending[2].params.cursor, undefined);
+  assert.equal(document.querySelector('.cp-list-status'), null);
+  assert.equal(document.querySelector('.cp-load-more'), loadMore);
+  assert.equal(loadMore.disabled, true);
+  assert.equal(list.firstChild.style.height, height);
+
+  await act(async () => pending[2].resolve({ data: page(0, 'Fresh'), nextCursor: 'fresh-page-2' }));
+  assert.equal(pending[3].params.cursor, 'fresh-page-2');
+  assert.equal(list.firstChild.style.height, height);
+  assert.match(list.textContent, /Old 0/);
+
+  await act(async () => pending[3].resolve({ data: page(20, 'Fresh'), nextCursor: 'fresh-page-3' }));
+  assert.equal(document.querySelector('.cp-list-scroll'), list);
+  assert.equal(list.scrollTop, 330);
+  assert.equal(list.firstChild.style.height, height);
+  assert.match(list.textContent, /Fresh 0/);
+  assert.equal(loadMore.disabled, false);
+});
+
 test('background refresh failure retains cached rows and retry reconciles removals', async t => {
   const root = dom(t); let calls = 0;
   createListCache(window).write([{ ...meta, title: 'Retained cached chat' }], navigation);
@@ -271,7 +308,7 @@ test('background refresh failure retains cached rows and retry reconciles remova
   await act(async () => root.render(h(Panel, { client: api })));
   const list = document.querySelector('.cp-list-scroll');
   assert.equal(document.querySelector('.cp-thread-title').textContent, 'Retained cached chat');
-  assert.match(document.querySelector('.cp-list-status').textContent, /更新失败/);
+  assert.match(document.querySelector('.cp-sidebar-footer .cp-list-status').textContent, /更新失败/);
   await click('重试');
   assert.equal(calls, 2);
   assert.equal(document.querySelector('.cp-list-scroll'), list);
@@ -392,9 +429,21 @@ test('external preview updates while running without exposing composer or a take
   assert.match(document.body.textContent, /Live external update/);
   assert.match(document.body.textContent, /正在其他客户端运行/);
   assert.match(document.body.textContent, /等待原客户端审批/);
+  assert.equal(document.querySelector('.cp-thinking-state'), null);
   assert.equal(document.body.textContent.includes('已中断'), false);
   assert.equal(document.querySelector('textarea'), null);
   assert.equal([...document.querySelectorAll('button')].find(button => button.textContent === '继续此聊天').disabled, true);
+});
+
+test('a verified external turn shows thinking between operations, but suppresses it while a visible tool is running', async t => {
+  const root = dom(t);
+  const turn = { id: 'active', status: 'inProgress', items: [{ id: 'message', type: 'agentMessage', text: 'Latest update' }] };
+  await act(async () => root.render(h(TurnList, { turns: [turn], working: true, threadId: 'external' })));
+  assert.equal(document.querySelector('.cp-thinking-state').textContent, '正在思考');
+  const command = { id: 'tool', type: 'commandExecution', status: 'inProgress', command: 'git status' };
+  await act(async () => root.render(h(TurnList, { turns: [{ ...turn, items: [...turn.items, command] }], working: true, threadId: 'external' })));
+  assert.equal(document.querySelector('.cp-thinking-state'), null);
+  assert.equal(document.querySelector('.cp-tool-standalone summary').textContent, '正在运行命令');
 });
 
 test('unverified history and broken observation keep messages without a false interrupted verdict', async t => {
@@ -555,33 +604,38 @@ test('turn and item event replay cannot grant control of an external thread', as
   assert.equal(current.live.foreign.deltas.i, 'Observed');
 });
 
-test('operations use Codex summary headings and structured outcome labels', async t => {
+test('operations group by action between visible messages without splitting at historical reasoning', async t => {
   const root = dom(t);
   await act(async () => root.render(h(TurnBlock, { turn: { status: 'completed', items: [
     { id: 'empty', type: 'reasoning', summary: [], content: [] },
     { id: 'blank', type: 'reasoning', summary: [null, '  ', { text: '' }], content: [] },
     { id: 'command-1', type: 'commandExecution', command: 'first command', status: 'completed' },
+    { id: 'progress', type: 'agentMessage', text: 'Progress update' },
     { id: 'summary', type: 'reasoning', summary: ['**First section**', { text: 'Second section' }], content: ['raw text'] },
     { id: 'raw', type: 'reasoning', summary: [], content: ['Available raw content'] },
     { id: 'command-2', type: 'commandExecution', command: 'cat /work/report.py', status: 'completed',
       commandActions: [{ type: 'read', name: 'report.py', path: '/work/report.py' }] },
+    { id: 'between', type: 'reasoning', summary: ['Another thought'] },
+    { id: 'sleep', type: 'sleep', durationMs: 1000 },
+    { id: 'blank-reply', type: 'agentMessage', text: ' ' },
     { id: 'files', type: 'fileChange', status: 'completed', changes: [{ path: '/work/new.py', kind: { type: 'add' } }] },
     { id: 'failed', type: 'commandExecution', command: 'try again', status: 'failed',
       commandActions: [{ type: 'read', name: 'input.txt' }, { type: 'unknown' }] },
-    { id: 'delegation', type: 'collabAgentToolCall', status: 'interrupted' },
     { id: 'orphan', type: 'reasoning', summary: ['No subsequent tools'] },
     { id: 'reply', type: 'agentMessage', text: 'Final answer' },
   ] } })));
   assert.equal(document.querySelector('.cp-reasoning'), null);
   const groups = [...document.querySelectorAll('.cp-execution-group')];
-  assert.equal(groups.length, 2);
-  assert.match(groups[0].querySelector('summary').textContent, /执行了 1 项操作/);
-  assert.equal(groups[1].querySelector('summary').textContent, 'First section');
+  assert.equal(groups.length, 1);
+  assert.equal(groups[0].querySelector('summary').textContent, '读取文件 · 编辑文件 · 运行命令');
+  assert.equal(document.querySelector('.cp-tool-standalone summary').textContent, '运行了命令');
   assert.deepEqual([...document.querySelectorAll('.cp-operation-label')].map(node => node.textContent),
-    ['已运行命令', '已读取 report.py', '已创建 new.py', '运行命令失败', '委派任务已中断']);
-  assert.equal(groups[1].querySelector('pre').textContent, 'cat /work/report.py');
-  assert.equal(document.querySelector('.cp-message-agent').textContent, 'Final answer');
+    ['运行了命令', '已读取 report.py', '已创建 new.py', '运行命令失败']);
+  assert.equal(groups[0].querySelector('pre').textContent, 'cat /work/report.py');
+  assert.deepEqual([...document.querySelectorAll('.cp-message-agent')].map(node => node.textContent), ['Progress update', 'Final answer']);
   assert.equal(document.body.textContent.includes('No subsequent tools'), false);
+  assert.equal(document.body.textContent.includes('Another thought'), false);
+  assert.equal(document.body.textContent.includes('First section'), false);
   assert.equal(document.body.textContent.includes('Available raw content'), false);
 });
 
@@ -607,6 +661,7 @@ test('reasoning displays only while streaming and disappears on completion, next
     event('item/started', { item: { id: 'r', type: 'reasoning', summary: [], content: [] } }),
   ]);
   assert.equal(document.querySelector('.cp-reasoning'), null);
+  assert.equal(document.querySelector('.cp-thinking-state').textContent, '正在思考');
   await emit([
     event('item/reasoning/summaryTextDelta', { itemId: 'r', summaryIndex: 0, delta: 'First ' }),
     event('item/reasoning/summaryTextDelta', { itemId: 'r', summaryIndex: 0, delta: 'part' }),
@@ -616,7 +671,8 @@ test('reasoning displays only while streaming and disappears on completion, next
   ]);
   assert.deepEqual(mergeLiveItems(state)[0].summary, ['First part', 'Second part']);
   assert.deepEqual(mergeLiveItems(state)[0].content, ['Raw content']);
-  assert.equal(document.querySelector('.cp-reasoning').open, true);
+  assert.equal(document.querySelector('.cp-reasoning').open, false);
+  assert.equal(document.querySelector('.cp-thinking-state'), null);
   assert.match(document.querySelector('.cp-reasoning').textContent, /First part\s+Second part/);
   assert.equal(document.querySelector('.cp-reasoning').textContent.includes('Raw content'), false);
   await emit([event('item/completed', { item: { id: 'r', type: 'reasoning', summary: ['Final summary'], content: [] } })]);
@@ -636,8 +692,9 @@ test('reasoning displays only while streaming and disappears on completion, next
     event('item/started', { item: { id: 'raw', type: 'reasoning', summary: [], content: [] } }),
     event('item/reasoning/textDelta', { itemId: 'raw', contentIndex: 0, delta: 'Available raw content' }),
   ]);
-  assert.equal(document.querySelector('.cp-reasoning > summary').textContent, '思考过程');
-  assert.equal(document.querySelector('.cp-reasoning .cp-markdown').textContent, 'Available raw content');
+  assert.equal(document.querySelector('.cp-reasoning'), null);
+  assert.equal(document.querySelector('.cp-thinking-state').textContent, '正在思考');
+  assert.equal(document.body.textContent.includes('Available raw content'), false);
   await emit([event('turn/completed', { turn: { id: 'turn', status: 'completed', items: [] } })]);
   assert.equal(document.querySelector('.cp-reasoning'), null);
   // Reload the persisted item without any streaming state.
@@ -663,7 +720,7 @@ test('project groups fold and progressively reveal older chats', async t => {
   await act(async () => document.querySelector('.cp-group').click());
   assert.equal(document.querySelectorAll('.cp-thread').length, 8);
 });
-test('custom, project and recent sidebar sections fold independently', async t => {
+test('pinned, custom, project and recent sidebar sections fold independently', async t => {
   const { SessionRows } = await import('../client/components/sessions.js');
   const { buildSessionRows } = await import('../client/helpers.js');
   const root = dom(t);
@@ -683,7 +740,7 @@ test('custom, project and recent sidebar sections fold independently', async t =
   ], { navigation: nav });
   await act(async () => root.render(h(SessionRows, { rows, resetKey: '|||0', presenceOf: () => null, occupiedOf: () => false, onSelect: () => {} })));
   const titles = () => [...document.querySelectorAll('.cp-thread')].map(row => row.textContent);
-  const section = document.querySelector('.cp-nav-section-toggle');
+  const section = [...document.querySelectorAll('.cp-nav-section-toggle')].find(element => element.textContent === '工作');
   assert.equal(section.getAttribute('aria-expanded'), 'false');
   assert.deepEqual(titles(), ['Pinned chat', 'Ordinary chat', 'Recent chat']);
   await act(async () => section.click());
@@ -700,6 +757,30 @@ test('custom, project and recent sidebar sections fold independently', async t =
   assert.deepEqual(titles(), ['Pinned chat', 'Project chat', 'Section chat', 'Ordinary chat']);
   await click('最近');
   assert.deepEqual(titles(), ['Pinned chat', 'Project chat', 'Section chat', 'Ordinary chat', 'Recent chat']);
+  await click('置顶');
+  assert.deepEqual(titles(), ['Project chat', 'Section chat', 'Ordinary chat', 'Recent chat']);
+  await click('置顶');
+  assert.deepEqual(titles(), ['Pinned chat', 'Project chat', 'Section chat', 'Ordinary chat', 'Recent chat']);
+});
+
+test('recent pagination is hidden and paused while the Recent section is collapsed', async t => {
+  const { SessionRows } = await import('../client/components/sessions.js');
+  const { buildSessionRows } = await import('../client/helpers.js');
+  const root = dom(t);
+  let pageRequests = 0;
+  const rows = buildSessionRows([{ id: 'p', title: 'Pinned', pinned: true }], { hasMore: true, matchesOnly: true });
+  const props = { rows, resetKey: 'query||0', hasMore: true, occupiedOf: () => false, onSelect: () => {}, onLoadMore: () => { pageRequests++; } };
+  await act(async () => root.render(h(SessionRows, { ...props, loadingMore: true })));
+  assert.equal(document.querySelector('.cp-recent-pagination button').textContent, '正在加载…');
+  await click('最近');
+  assert.equal(document.querySelector('.cp-recent-pagination'), null);
+  await act(async () => root.render(h(SessionRows, { ...props, loadingMore: false })));
+  const list = document.querySelector('.cp-list-scroll');
+  await act(async () => list.dispatchEvent(new window.Event('scroll')));
+  assert.equal(pageRequests, 0);
+  await click('最近');
+  assert.equal(pageRequests, 1);
+  assert.equal(document.querySelector('.cp-recent-pagination button').textContent, '加载更多历史聊天');
 });
 test('draft text survives switching chats', async t => {
   const root = dom(t);
@@ -753,6 +834,114 @@ test('the project row sets the project and directory and opens an empty chat for
   assert.deepEqual(sent, { threadId: 'new', text: '第一条消息', images: [] });
   assert.equal(input.value, '');
 });
+
+test('project actions require a second confirmation for archive and removal and report partial archive', async t => {
+  const root = dom(t);
+  const calls = [];
+  const api = {
+    ...client,
+    editProject: async payload => { calls.push(['edit', payload]); },
+    archiveProjectChats: async payload => {
+      calls.push(['archive', payload]);
+      return { archived: 2, skippedRunning: 1, failed: [{ message: '暂不可归档' }] };
+    },
+    removeProject: async payload => { calls.push(['remove', payload]); },
+  };
+  await act(async () => root.render(h(Panel, { client: api })));
+  const menuLabel = '项目操作 · Example project';
+  const trigger = document.querySelector(`button[aria-label="${menuLabel}"]`);
+  await click(menuLabel);
+  assert.equal(document.querySelector('[role="dialog"]'), null);
+  assert.ok(document.querySelector('.cp-project-popover'));
+  await act(async () => document.body.click());
+  assert.equal(document.querySelector('.cp-project-popover'), null);
+  assert.equal(trigger.getAttribute('aria-expanded'), 'false');
+  await click(menuLabel);
+  await act(async () => document.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true })));
+  assert.equal(document.activeElement, trigger);
+  await click(menuLabel);
+  await click('编辑项目');
+  await change(document.querySelector('[role="dialog"] input'), 'Renamed');
+  await act(async () => document.querySelector('[role="dialog"] form').requestSubmit());
+  assert.deepEqual(calls, [['edit', { projectId: 'project-a', name: 'Renamed', roots: ['/example/project'] }]]);
+  await click('项目操作 · Example project');
+  await click('归档聊天');
+  assert.equal(calls.length, 1);
+  await click('归档聊天');
+  assert.deepEqual(calls[1], ['archive', { projectId: 'project-a' }]);
+  assert.match(document.querySelector('[role="dialog"] [role="status"]').textContent, /跳过 1 个运行中的聊天/);
+  await click('取消');
+  await click('项目操作 · Example project');
+  await click('移除项目');
+  assert.equal(calls.length, 2);
+  await click('移除项目');
+  assert.deepEqual(calls[2], ['remove', { projectId: 'project-a' }]);
+});
+
+test('sidebar chat shortcuts pin and archive the chosen chat without changing an unrelated selection', async t => {
+  const root = dom(t);
+  const calls = [];
+  let pinned = false, archived = false;
+  const api = {
+    ...client,
+    list: async () => ({ navigation, data: [
+      { ...meta, id: 'other', title: 'Other conversation' },
+      ...(!archived ? [{ ...meta, pinned }] : []),
+    ] }),
+    pin: async payload => { calls.push(['pin', payload]); pinned = payload.pinned; },
+    archive: async payload => { calls.push(['archive', payload]); archived = true; },
+  };
+  await act(async () => root.render(h(Panel, { client: api })));
+  await click('Other conversation');
+  await click('置顶聊天 · Example conversation');
+  assert.deepEqual(calls[0], ['pin', { threadId: 't1', pinned: true }]);
+  assert.ok(document.querySelector('[aria-label="取消置顶 · Example conversation"]').closest('.cp-thread-row').querySelector('.cp-thread-standalone'));
+  await click('取消置顶 · Example conversation');
+  assert.deepEqual(calls[1], ['pin', { threadId: 't1', pinned: false }]);
+  await click('归档聊天 · Example conversation');
+  assert.deepEqual(calls[2], ['archive', { threadId: 't1' }]);
+  assert.equal(document.querySelector('.cp-thread.selected').textContent, 'Other conversation');
+  assert.equal(document.querySelector('[aria-label="归档聊天 · Example conversation"]'), null);
+});
+
+test('project menu updates the exact project and selects an existing section', async t => {
+  const root = dom(t);
+  const calls = [];
+  const api = {
+    ...client,
+    list: async () => ({ navigation: { ...navigation, sections: [{ id: 'work', name: '工作' }] }, data: [meta] }),
+    updateProjectSidebar: async payload => { calls.push(payload); },
+  };
+  await act(async () => root.render(h(Panel, { client: api })));
+  await click('项目操作 · Example project');
+  await click('取消置顶');
+  assert.deepEqual(calls[0], { projectId: 'project-a', pinned: false });
+  await click('项目操作 · Example project');
+  await click('分区');
+  const menu = document.querySelector('.cp-project-popover');
+  const work = [...menu.querySelectorAll('button')].find(button => button.textContent === '工作');
+  await act(async () => work.click());
+  assert.deepEqual(calls[1], { projectId: 'project-a', pinned: false, sectionId: 'work' });
+});
+
+test('sidebar disclosures close on outside interaction and Escape while inner inputs stay open', async t => {
+  const root = dom(t);
+  await act(async () => root.render(h(Panel, { client })));
+  const filter = document.querySelector('summary[aria-label="筛选聊天"]');
+  const connection = document.querySelector('summary[aria-label="连接与运行时"]');
+  assert.ok(filter.closest('.cp-sidebar-top'));
+  assert.match(document.querySelector('.cp-side').textContent, /Codex/);
+  assert.doesNotMatch(document.querySelector('.cp-side').textContent, /聊天导航/);
+  await act(async () => filter.click());
+  await act(async () => filter.parentElement.querySelector('select').click());
+  assert.equal(filter.parentElement.open, true);
+  await act(async () => connection.click());
+  assert.equal(filter.parentElement.open, false);
+  assert.equal(connection.parentElement.open, true);
+  await act(async () => document.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true })));
+  assert.equal(connection.parentElement.open, false);
+  assert.equal(document.activeElement, connection);
+});
 test('execution output is collapsed and Markdown renders code and tables safely', async t => {
   const { TurnBlock } = await import('../client/components/turns.js');
   const root = dom(t);
@@ -760,8 +949,8 @@ test('execution output is collapsed and Markdown renders code and tables safely'
     { id: 'tool', type: 'commandExecution', command: 'git status', aggregatedOutput: 'private command output' },
     { id: 'agent', type: 'agentMessage', text: '**Ready**\n\n|A|B|\n|-|-|\n|1|2|\n\n```js\nconst result = 1;\n```\n\n<script>alert(1)</script>\n\n[unsafe](javascript:alert(1))' },
   ] } })));
-  assert.equal(document.querySelector('.cp-execution-group').open, false);
-  assert.equal(document.querySelector('.cp-tool-detail').open, false);
+  assert.equal(document.querySelector('.cp-execution-group'), null);
+  assert.equal(document.querySelector('.cp-tool-standalone').open, false);
   assert.ok(document.querySelector('strong'));
   assert.ok(document.querySelector('table'));
   assert.ok(document.querySelector('pre code'));

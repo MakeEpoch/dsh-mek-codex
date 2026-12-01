@@ -21,7 +21,7 @@ function orderByKeys(items, keys, keyOf) {
   return [...items].sort((a, b) => (ranks.get(keyOf(a)) ?? keys.length) - (ranks.get(keyOf(b)) ?? keys.length));
 }
 
-export function buildSessionRows(items, { source, navigation, selectedId, matchesOnly, runningOf, localActivity } = {}) {
+export function buildSessionRows(items, { source, navigation, selectedId, matchesOnly, runningOf, localActivity, hasMore } = {}) {
   const list = dedupeById(items).filter(thread => !source || thread.sourceKind === source);
   const projects = navigation?.projects ?? [];
   const sections = navigation?.sections ?? [];
@@ -57,6 +57,7 @@ export function buildSessionRows(items, { source, navigation, selectedId, matche
       running: runningProjects.has(project.id),
       unread: unreadProjects.has(project.id),
       projectId: project.id, nativeId: project.nativeId, roots: project.roots, groupType: 'project',
+      pinned: Boolean(project.pinned), sectionId: project.sectionId ?? null,
       defaultCollapsed: !matchesOnly && (typeof project.expanded === 'boolean'
         ? !project.expanded
         : !project.pinned && !threads.some(thread => thread.id === selectedId)),
@@ -75,7 +76,7 @@ export function buildSessionRows(items, { source, navigation, selectedId, matche
   };
   const pinnedProjects = projects.filter(project => project.pinned).sort((a, b) => (a.pinnedOrder ?? 0) - (b.pinnedOrder ?? 0));
   if (pinnedProjects.length || pinned.length) {
-    rows.push({ kind: 'section', cwd: 'section:pinned', label: '置顶' });
+    rows.push({ kind: 'section', cwd: 'section:pinned', label: '置顶', collapsible: true });
     const pinnedThreads = orderByKeys(recent(pinned), navigation?.pinThreadOrder, thread => thread.id).sort(bySectionPosition);
     addItems(pinnedProjects, pinnedThreads, navigation?.pinnedItems);
   }
@@ -91,11 +92,12 @@ export function buildSessionRows(items, { source, navigation, selectedId, matche
     rows.push({ kind: 'section', cwd: 'section:projects', label: '项目', collapsible: true });
     ordinary.forEach(addProject);
   }
-  if (others.length) {
+  if (others.length || hasMore) {
     rows.push({ kind: 'section', cwd: 'section:chats', label: '最近', collapsible: true });
     rows.push(...byActivityTime(others).sort(activeFirst).map(threadRow));
   }
   return rows.filter((row, index) => row.kind !== 'section'
+    || (row.cwd === 'section:chats' && hasMore)
     || (row.collapsible && !matchesOnly) || (rows[index + 1] && rows[index + 1].kind !== 'section'));
 }
 

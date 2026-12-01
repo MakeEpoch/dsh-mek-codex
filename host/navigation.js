@@ -64,7 +64,9 @@ export function desktopNavigation(state = {}, codexHome = join(homedir(), '.code
 }
 
 export function mergeNavigation(nativeProjects, nativeSections, desktop) {
-  const projects = new Map((nativeProjects === null || !desktop.projectsMigrated ? desktop.projects : []).map(project => [project.id, project]));
+  const desktopProjects = nativeProjects === null ? desktop.projects
+    : desktop.projectsMigrated ? [] : desktop.projects.filter(project => !project.nativeId);
+  const projects = new Map(desktopProjects.map(project => [project.id, project]));
   for (const project of nativeProjects ?? []) {
     projects.set(project.id, { id: project.id, nativeId: project.id, name: project.name, roots: (project.roots ?? []).map(root => typeof root === 'string' ? root : root.path).filter(Boolean) });
   }
@@ -113,7 +115,7 @@ export function classifyThread(thread, snapshot, desktop, nativeSectionsAvailabl
   };
 }
 
-export function createNavigation(runtime, config = {}) {
+export function createNavigation(runtime, config = {}, projectSidebar) {
   const codexHome = process.env.CODEX_HOME || join(homedir(), '.codex');
   let cached; let expires = 0; let loading;
   async function load() {
@@ -133,7 +135,8 @@ export function createNavigation(runtime, config = {}) {
     const nativeProjects = projects.status === 'fulfilled' ? projects.value : null;
     const nativeSections = sections.status === 'fulfilled' ? sections.value : [];
     if (projects.status === 'rejected' && !desktop.projects.length) warnings.push('项目目录不可用，聊天暂列在最近中');
-    const value = { ...mergeNavigation(nativeProjects, nativeSections, desktop), warnings, available: projects.status === 'fulfilled' || desktop.projects.length > 0, source: projects.status === 'fulfilled' ? 'app-server+desktop' : 'desktop' };
+    const base = { ...mergeNavigation(nativeProjects, nativeSections, desktop), warnings, available: projects.status === 'fulfilled' || desktop.projects.length > 0, source: projects.status === 'fulfilled' ? 'app-server+desktop' : 'desktop' };
+    const value = projectSidebar ? projectSidebar.apply(base) : base;
     const classify = thread => classifyThread(thread, value, desktop, sections.status === 'fulfilled');
     let sidebarThreads;
     return {
@@ -170,9 +173,22 @@ export function createNavigation(runtime, config = {}) {
   }
 
   return {
+    invalidate() {
+      cached = null;
+      loading = null;
+    },
     async snapshot() {
       if (cached && Date.now() < expires) return cached;
-      if (!loading) loading = load().then(value => { cached = value; expires = Date.now() + 3000; return value; }).finally(() => { loading = null; });
+      if (!loading) {
+        const pending = load().then(value => {
+          if (loading === pending) {
+            cached = value;
+            expires = Date.now() + 3000;
+          }
+          return value;
+        }).finally(() => { if (loading === pending) loading = null; });
+        loading = pending;
+      }
       return loading;
     },
   };

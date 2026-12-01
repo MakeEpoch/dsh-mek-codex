@@ -43,7 +43,7 @@ MakeEpoch 的 DSH Codex 集成插件。在 DSH 中浏览 Codex 会话、查看�
 从 [Releases](https://github.com/MakeEpoch/dsh-mek-codex/releases) 下载发行包，然后执行：
 
 ```sh
-dsh plugin --profile web add -w ./dsh-mek-events-0.1.1.tgz ./dsh-mek-codex-0.2.9.tgz --ignore-scripts
+dsh plugin --profile web add -w ./dsh-mek-events-0.1.1.tgz ./dsh-mek-codex-0.2.10.tgz --ignore-scripts
 ```
 
 `dsh-mek-events` 安装包从 [DSH 插件生态发行页](https://github.com/MakeEpoch/dsh-plugins/releases) 获取。也可在仓库内构建 Codex 安装包：
@@ -62,7 +62,7 @@ npm pack
 
 ```sh
 dsh plugin --profile web remove dsh-codex-panel
-dsh plugin --profile web add -w ./dsh-mek-codex-0.2.9.tgz --ignore-scripts
+dsh plugin --profile web add -w ./dsh-mek-codex-0.2.10.tgz --ignore-scripts
 ```
 
 新版保留 `codex-panel` 配置行和面板 ID，继续使用 `$DSH_HOME/codex-panel/state.json`（未设 DSH_HOME 时为 `~/.dsh/codex-panel/state.json`），并兼容旧 RPC 路径。自定义的 `stateDir`、`codexBin` 配置应原样保留。
@@ -111,13 +111,21 @@ Host 不依赖浏览器模块；Client 不访问文件系统或直接启动 Code
 
 返回 `{"type":"server-response","rpcId":"1","result":{"ok":true,"value":{}}}`；错误放在 `result.error`，包含 `code` 和 `message`。
 
-业务方法包括 `health`、`restart`、`release.all`、`list`、`turns`、`read`、`start`、`rename`、`archive`、`unarchive`、`remove`、`resume`、`release`、`send`、`steer`、`interrupt`、`queue.add`、`queue.list`、`settings`、`models`、`events`、`presence`、`reconcile`、`approval.decide`、`upload.image`。契约实现见 `host/handlers.js`。
+业务方法包括 `health`、`restart`、`release.all`、`list`、`turns`、`read`、`start`、`rename`、`thread.pin`、`archive`、`unarchive`、`remove`、`project.sidebar.update`、`resume`、`release`、`send`、`steer`、`interrupt`、`queue.add`、`queue.list`、`settings`、`models`、`events`、`presence`、`reconcile`、`approval.decide`、`upload.image`。契约实现见 `host/index.js` 和 `host/handlers.js`。
 
 同一 Web profile 启用 `dsh-mek-events` 时，Codex 面板订阅 `codex.events`，与 Bot、WechatPad 共用 `/api/mek/events`。回复增量、审批和运行状态走该主题，首次订阅和重连按事件游标补读。
 
 公共事件插件支持主题族时，当前只读会话订阅 `codex.thread.*`，通过共享 SSE 接收首屏和变化，按需请求较早历史。只有检测到序号缺口时，才调用 `thread.catchup` 补齐。列表显示 Host 已核实的进行中状态。独立安装或使用旧版公共事件插件时，保留独立 SSE 和只读会话定时同步。详见 [会话同步](docs/conversation-sync.md)。
 
+同一 profile 的 MEK Bot 可以通过 [Codex 会话操作服务](docs/operation-service.md) 发现并调用 Codex 操作。
+
 项目与聊天导航优先只读本机 `CODEX_HOME`（默认 `~/.codex`）中 `.codex-global-state.sqlite` 的导航字段，并兼容旧版 `.codex-global-state.json`。可用 `globalStateFile` 指定 JSON 文件。
+
+聊天行提供置顶和归档快捷操作，归档视图可取消归档。支持原生分区的 Codex 会把置顶聊天放入原生置顶分区，旧版可在当前 DSH profile 内使用置顶。置顶和最近均可折叠，历史分页位于最近分组内。
+
+项目菜单支持置顶、移动分区和复制工作目录。项目的置顶和分区设置保存在当前 DSH profile。原生 Codex 项目也可编辑名称和目录、批量归档聊天或移除项目。批量归档与移除需要确认，归档跳过已核实在运行的聊天。移除项目保留聊天记录和工作目录。
+
+侧栏连接区可查看 Codex 账号额度、重置时间和 Credits。重置卡列表显示到期时间，使用时需要确认。安装共享事件插件时使用 `codex.rate-limits` 主题。
 
 配置项：`codexBin` 指定可执行文件（其次读取 `CODEX_BIN`，默认 `codex`）；`stateDir` 指定状态文件与上传目录。状态目录含草稿文本和图片，应按私人会话数据管理。
 

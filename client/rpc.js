@@ -16,6 +16,15 @@ export function createClient(connection) {
     health(signal) {
       return this.call('health', {}, signal);
     },
+    rateLimits(signal) {
+      return this.call('rate-limits.read', {}, signal);
+    },
+    rateLimitResetCards(signal) {
+      return this.call('rate-limits.reset-cards', {}, signal);
+    },
+    consumeRateLimitResetCard(cardId) {
+      return this.call('rate-limits.reset', { cardId, confirmed: true });
+    },
     restart() {
       return this.call('restart', {});
     },
@@ -24,6 +33,18 @@ export function createClient(connection) {
     },
     list(params, signal) {
       return this.call('list', params, signal);
+    },
+    editProject(params) {
+      return this.call('project.edit', params);
+    },
+    updateProjectSidebar(params) {
+      return this.call('project.sidebar.update', params);
+    },
+    archiveProjectChats(params) {
+      return this.call('project.archiveChats', params);
+    },
+    removeProject(params) {
+      return this.call('project.remove', params);
     },
     turns(params, signal) {
       return this.call('turns', params, signal);
@@ -91,6 +112,9 @@ export function createClient(connection) {
     },
     rename(params) {
       return this.call('rename', params);
+    },
+    pin(params) {
+      return this.call('thread.pin', params);
     },
     archive(params) {
       return this.call('archive', params);

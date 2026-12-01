@@ -13,10 +13,11 @@ import { useConversationSync, mergeRecentTurns } from './hooks/use-conversation-
 import { useSharedThread } from './hooks/use-shared-thread.js';
 import { threadTopic } from '../shared/thread-events.js';
 import { sendWarning } from './send-state.js';
+import { DisclosurePopover } from './components/popover.js';
 const h = React.createElement;
 const sortableTurnId = /^[\da-f]{8}-[\da-f]{4}-7[\da-f]{3}-[\da-f]{4}-[\da-f]{12}$/i;
 
-export function Conversation({ client, threadId, connected, streaming, sharedEvents, onObservation, onReadState, occupied, runtime, live, approvals = [], models = [], notices = [], onResume, onRelease, onSend, onSteer, onInterrupt, onQueue, onQueueList, onRefreshReconcile, onDismissNotice, onDecide, onApplySettings, onRename, onArchive, onUnarchive, onDelete, archivedView, onToggleSidebar, onNewThread, draftSnapshot, onDraftChange, globalBusy }) {
+export function Conversation({ client, threadId, connected, streaming, sharedEvents, onObservation, onReadState, occupied, runtime, live, approvals = [], models = [], notices = [], onResume, onRelease, onSend, onSteer, onInterrupt, onQueue, onQueueList, onRefreshReconcile, onDismissNotice, onDecide, onApplySettings, onRename, onPin, pinned, onArchive, onUnarchive, onDelete, archivedView, onToggleSidebar, onNewThread, draftSnapshot, onDraftChange, globalBusy }) {
   const [meta, setMeta] = useState(null);
   const [turns, setTurns] = useState([]);
   const [cursor, setCursor] = useState(null);
@@ -98,6 +99,7 @@ export function Conversation({ client, threadId, connected, streaming, sharedEve
     return () => onObservation(threadId, null);
   }, [threadId, observedRunning, onObservation]);
   const running = Boolean(connected && (owned && (presence?.running || live?.threadId === threadId && live?.status === 'running') || externallyRunning));
+  const working = running && !approvals.length && !sync.observation?.activeFlags?.some(flag => flag === 'waitingOnApproval' || flag === 'waitingOnUserInput');
   const latestTurn = turns.at(-1);
   const firstUnread = meta?.readState?.firstUnread;
   const unreadRevision = firstUnread && meta.readState.revision;
@@ -181,11 +183,13 @@ export function Conversation({ client, threadId, connected, streaming, sharedEve
     h('div', { className: 'cp-chat-heading' }, h('h2', null, meta?.title || (threadId ? '正在打开聊天…' : 'Codex')), meta?.cwd ? h('span', { title: meta.cwd }, meta.projectName || basename(meta.cwd)) : null),
     h('span', { className: 'cp-spacer' }),
     running ? h('span', { className: 'cp-subtle-state' }, h('span', { className: 'cp-spinner' }), '处理中') : null,
-    threadId ? h('details', { className: 'cp-menu' }, h('summary', { 'aria-label': '会话操作', title: '会话操作' }, h(Icon, { name: 'more' })),
+    threadId ? h(DisclosurePopover, { summary: { 'aria-label': '会话操作', title: '会话操作' }, trigger: h(Icon, { name: 'more' }) },
       h('div', { className: 'cp-popover' },
         h('button', { onClick: event => menuAction(event, () => setShowDetails(value => !value)) }, '会话详情'),
         h('button', { onClick: event => menuAction(event, () => void load()) }, '刷新聊天记录'),
         h('button', { onClick: event => menuAction(event, () => onRename(threadId)) }, '重命名'),
+        onPin && !archivedView ? h('button', { disabled: !connected || busy, onClick: event => menuAction(event, () => onPin(threadId, !(pinned ?? meta?.pinned))) },
+          (pinned ?? meta?.pinned) ? '取消置顶' : '置顶聊天') : null,
         h('button', { onClick: event => menuAction(event, () => archivedView ? onUnarchive(threadId) : onArchive(threadId)) }, archivedView ? '取消归档' : '归档'),
         owned ? h('button', { onClick: event => menuAction(event, () => onRelease(threadId)) }, '释放会话') : null,
         h('button', { className: 'danger', onClick: event => menuAction(event, () => onDelete(threadId)) }, '删除聊天'))) : null);
@@ -200,7 +204,7 @@ export function Conversation({ client, threadId, connected, streaming, sharedEve
     !threadId ? h('div', { className: 'cp-welcome' }, h('div', { className: 'cp-welcome-mark' }, h(Icon, { name: 'command', size: 32 })), h('h1', null, '开始一段新的协作'), h('p', null, '选择项目中的聊天继续，或创建新聊天。'), h('button', { className: 'cp-btn primary', onClick: onNewThread, disabled: !connected }, h(Icon, { name: 'plus', size: 16 }), '新聊天')) :
       h(React.Fragment, null,
         h('div', { className: 'cp-preview-body' }, error || !meta && sync.error ? h(ErrorBox, { message: error || sync.error, onRetry: load }) : (loading || topic && connected) && !meta ? h(SkeletonRows, { count: 5 }) : !turns.length && !liveTurn ? h(Center, { title: '有什么想一起完成的？' }, owned ? '在下方描述任务，Codex 会在当前项目中继续。' : '继续聊天后，可以在当前项目中协作。') :
-          h(TurnList, { turns: displayTurns, liveTurn, livePlan: owned ? live?.plan : null, threadId, hasOlder: Boolean(cursor), loadingOlder, onLoadOlder: loadOlder, onLatestVisible: setLatestVisible })),
+          h(TurnList, { turns: displayTurns, liveTurn, livePlan: owned ? live?.plan : null, working, threadId, hasOlder: Boolean(cursor), loadingOlder, onLoadOlder: loadOlder, onLatestVisible: setLatestVisible })),
         approvals.length ? h('div', { className: 'cp-approvals', 'aria-label': '待审批请求' }, h('div', { className: 'cp-approval-heading' }, '需要你的决定', h('span', null, `${approvals.length} 项`)), approvals.map(request => h(ApprovalCard, { key: request.requestId, request, busy, onDecide }))) : null,
         owned ? h(React.Fragment, null,
           unsafe ? h('div', { className: 'cp-unsafe-banner', role: 'status' }, h('div', null, h('strong', null, '发送结果待确认'), h('span', null, `${unsafe.message}。草稿已保留，不会自动重发。`)),
