@@ -21,7 +21,7 @@ function orderByKeys(items, keys, keyOf) {
   return [...items].sort((a, b) => (ranks.get(keyOf(a)) ?? keys.length) - (ranks.get(keyOf(b)) ?? keys.length));
 }
 
-export function buildSessionRows(items, { source, navigation, selectedId, matchesOnly } = {}) {
+export function buildSessionRows(items, { source, navigation, selectedId, matchesOnly, runningOf, localActivity } = {}) {
   const list = dedupeById(items).filter(thread => !source || thread.sourceKind === source);
   const projects = navigation?.projects ?? [];
   const sections = navigation?.sections ?? [];
@@ -38,6 +38,9 @@ export function buildSessionRows(items, { source, navigation, selectedId, matche
   const timeField = { created_at: 'createdAt', recency_at: 'recencyAt' }[navigation?.chatSort] ?? 'updatedAt';
   const time = thread => thread[timeField] ?? thread.updatedAt ?? 0;
   const recent = threads => [...threads].sort((a, b) => time(b) - time(a));
+  const activeFirst = (a, b) => Number(Boolean(runningOf?.(b))) - Number(Boolean(runningOf?.(a)));
+  const activityTime = thread => timeField === 'createdAt' ? time(thread) : Math.max(time(thread), localActivity?.[thread.id] ?? 0);
+  const byActivityTime = threads => [...threads].sort((a, b) => activityTime(b) - activityTime(a));
   const bySectionPosition = (a, b) => (a.sectionPosition ?? Infinity) - (b.sectionPosition ?? Infinity);
   const threadRow = thread => ({ kind: 'thread', thread, standalone: true });
   const addProject = project => {
@@ -50,7 +53,7 @@ export function buildSessionRows(items, { source, navigation, selectedId, matche
         ? !project.expanded
         : !project.pinned && !threads.some(thread => thread.id === selectedId)),
     });
-    rows.push(...orderByKeys(recent(threads), project.threadOrder, thread => thread.id).map(thread => ({ kind: 'thread', thread })));
+    rows.push(...orderByKeys(byActivityTime(threads), project.threadOrder, thread => thread.id).sort(activeFirst).map(thread => ({ kind: 'thread', thread })));
   };
   const addItems = (sectionProjects, threads, keys) => {
     const entries = [
@@ -82,7 +85,7 @@ export function buildSessionRows(items, { source, navigation, selectedId, matche
   }
   if (others.length) {
     rows.push({ kind: 'section', cwd: 'section:chats', label: '最近', collapsible: true });
-    rows.push(...recent(others).map(threadRow));
+    rows.push(...byActivityTime(others).sort(activeFirst).map(threadRow));
   }
   return rows.filter((row, index) => row.kind !== 'section'
     || (row.collapsible && !matchesOnly) || (rows[index + 1] && rows[index + 1].kind !== 'section'));

@@ -4,10 +4,11 @@ import { decisionLabel } from '../helpers.js';
 import { appendReasoningDelta } from '../reasoning.js';
 import { followSharedEvents } from '../event-stream.js';
 
-export function useEvents({ client, sharedEvents, connected, pushNotice, setLiveByThread, setPresence, setApprovals, onTurnsCompleted, onHealth, onExternalActivity }) {
+export function useEvents({ client, sharedEvents, connected, pushNotice, setLiveByThread, setPresence, setApprovals, onTurnsCompleted, onHealth, onExternalActivity, setLocalActivity }) {
   const callbacks = useRef(null);
   callbacks.current = { onTurnsCompleted, onHealth, onExternalActivity };
   const cursor = useRef({ since: 0 });
+  const localActivity = useRef({});
   const [source, setSource] = useState(null);
   const applyEvent = useCallback(
     (event) => {
@@ -141,28 +142,37 @@ export function useEvents({ client, sharedEvents, connected, pushNotice, setLive
   );
 
   const applyBatch = useCallback((result, subscribedAt, streaming) => {
+    let localTurnFinished = false;
     if (result.reset || result.lastSeq < cursor.current.since) {
       setLiveByThread({});
       callbacks.current.onExternalActivity?.(null);
       cursor.current = { since: 0 };
+      localActivity.current = {};
     }
     const events = (result.events ?? []).filter(event => event.seq === undefined || event.seq > cursor.current.since);
     cursor.current = { since: result.lastSeq ?? cursor.current.since, streamId: result.streamId ?? cursor.current.streamId };
     for (const event of events) applyEvent(event);
     if (result.pendingApprovals) setApprovals(result.pendingApprovals);
+    if (result.localActivity) {
+      localTurnFinished = Object.keys(localActivity.current).some(id => !Object.hasOwn(result.localActivity, id));
+      localActivity.current = result.localActivity;
+      setLocalActivity?.(result.localActivity);
+    }
     if (result.presence) setPresence(previous => result.fullPresence ? result.presence : { ...previous, ...result.presence });
     if (streaming && result.health) {
       if (result.health.status !== 'connected') setLiveByThread({});
       callbacks.current.onHealth?.(result.health);
     }
-    if (events.some(event => event.method === 'turn/completed' && event.at >= subscribedAt)) {
+    if (localTurnFinished || events.some(event => event.method === 'turn/completed' && event.at >= subscribedAt)) {
       void callbacks.current.onTurnsCompleted?.();
     }
-  }, [applyEvent, setApprovals, setLiveByThread, setPresence]);
+  }, [applyEvent, setApprovals, setLiveByThread, setPresence, setLocalActivity]);
 
   useEffect(() => {
     cursor.current = { since: 0 };
-  }, [client]);
+    localActivity.current = {};
+    setLocalActivity?.({});
+  }, [client, setLocalActivity]);
 
   useEffect(() => {
     setSource(null);

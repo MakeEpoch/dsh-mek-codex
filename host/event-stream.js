@@ -27,7 +27,7 @@ export function subscribeEventBatches(hub, eventBatch, send) {
   };
 }
 
-export function createEventStream(hub, eventBatch) {
+export function createEventStream(hub, eventBatch, subscribeActivity) {
   const encoder = new globalThis.TextEncoder();
   const heartbeat = encoder.encode(': keepalive\n\n');
   const connections = new Set();
@@ -39,12 +39,13 @@ export function createEventStream(hub, eventBatch) {
     const reset = Boolean(streamId && streamId !== hub.streamId) || since > hub.lastSeq
       || (since > 0 && since < hub.evictedThrough);
     const cursor = !reset && Number.isSafeInteger(since) && since >= 0 ? since : 0;
-    let controller, unsubscribe, timer, closed = false;
+    let controller, unsubscribe, stopActivity, timer, closed = false;
     const close = () => {
       if (closed) return;
       closed = true;
       clearInterval(timer);
       unsubscribe?.();
+      stopActivity?.();
       connections.delete(close);
       request.signal.removeEventListener('abort', close);
       try { controller.close(); } catch { /* already cancelled */ }
@@ -64,6 +65,7 @@ export function createEventStream(hub, eventBatch) {
         send({ ...eventBatch(hub.eventsSince(cursor), true), reset });
         if (!closed) {
           unsubscribe = subscribeEventBatches(hub, eventBatch, send);
+          stopActivity = subscribeActivity?.();
           timer = setInterval(() => write(heartbeat), HEARTBEAT_MS);
           timer.unref?.();
         }

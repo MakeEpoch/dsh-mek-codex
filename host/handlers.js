@@ -14,7 +14,7 @@ function threadSettings(result, defaults = {}) {
   return settings;
 }
 
-export function createHandlers(runtime, hub, store, approvals, stateDir, navigation, observer) {
+export function createHandlers(runtime, hub, store, approvals, stateDir, navigation, observer, localActivity) {
   const sending = new Set();
   function presenceOf(threadId) {
     const state = hub.threadState(threadId);
@@ -55,6 +55,7 @@ export function createHandlers(runtime, hub, store, approvals, stateDir, navigat
       if (owned?.newThread) delete owned.newThread;
     }
     const newThreads = firstUnfilteredPage ? [...runtime.owns.values()].flatMap(owned => owned.newThread ? [owned.newThread] : []) : [];
+    if (!params.archived) localActivity?.track(listed.filter(thread => thread && !runtime.isOwned(thread.id)));
     const unlisted = new Set(newThreads.map(thread => thread.id));
     const sidebarPositions = new Map((sidebar ?? [])
       .filter(({ sectionPosition }) => sectionPosition != null)
@@ -318,6 +319,7 @@ export function createHandlers(runtime, hub, store, approvals, stateDir, navigat
     const presence = Object.fromEntries([...new Set(ids)].filter(id => id && id !== '(global)').map(id => [id, presenceOf(id)]));
     return {
       events, lastSeq: hub.lastSeq, streamId: hub.streamId, presence, fullPresence,
+      ...(localActivity && (full || events.some(event => event.method === 'observer/localActivity')) ? { localActivity: localActivity.snapshot() } : {}),
       ...(full || runtimeChanged || events.some(event => event.method.startsWith('approval/')) ? { pendingApprovals: approvals.snapshot() } : {}),
       ...(full || runtimeChanged ? { health: runtime.snapshot() } : {}),
     };
@@ -331,8 +333,13 @@ export function createHandlers(runtime, hub, store, approvals, stateDir, navigat
     if (!Number.isFinite(since) || since < 0 || reset) since = 0;
     let events = hub.eventsSince(since, threadId);
     if (!events.length && !reset && timeoutMs > 0) {
-      await hub.waitForEvent(timeoutMs);
-      events = hub.eventsSince(since, threadId);
+      const stop = localActivity?.subscribe();
+      try {
+        await hub.waitForEvent(timeoutMs);
+        events = hub.eventsSince(since, threadId);
+        return { ...eventBatch(events, true), reset };
+      }
+      finally { stop?.(); }
     }
     return { ...eventBatch(events, true), reset };
   }

@@ -34,6 +34,7 @@ export function Panel({ client, sharedEvents }) {
   const [newProjectId, setNewProjectId] = useState('');
   const [presence, setPresence] = useState({});
   const [externalActivity, setExternalActivity] = useState({});
+  const [localActivity, setLocalActivity] = useState({});
   const [observed, setObserved] = useState(null);
   const observeThread = useCallback((id, running) => {
     setObserved(previous => {
@@ -61,7 +62,7 @@ export function Panel({ client, sharedEvents }) {
   }, []);
 
   const streaming = useEvents({
-    client, sharedEvents, connected, pushNotice, setLiveByThread, setPresence, setApprovals, onTurnsCompleted: refreshList,
+    client, sharedEvents, connected, pushNotice, setLiveByThread, setPresence, setApprovals, setLocalActivity, onTurnsCompleted: refreshList,
     onHealth: value => { setHealth(value); setHealthError(''); },
     onExternalActivity: (id, running) => setExternalActivity(previous =>
       id ? { ...previous, [id]: running } : {}),
@@ -122,7 +123,17 @@ export function Panel({ client, sharedEvents }) {
 
   const { resume, release, createThread, renameThread, archiveThread, deleteThread, sendMessage, steer, interrupt, queueAdd, queueList, reconcile, applySettings, decide, releaseRuntime } = useActions({ client, pushNotice, setBusy, setPresence, setOccupied, setThreadRuntime, refreshList, knownCwds, setSelectedId, runtimeMap, setRuntimeMap, setHealth, setLiveByThread, setApprovals });
 
-  const rows = useMemo(() => buildSessionRows(items, { source, navigation, selectedId, matchesOnly: Boolean(debouncedQuery || cwd || source || archived) }), [items, source, navigation, selectedId, debouncedQuery, cwd, archived]);
+  const runningOf = useCallback(thread => {
+    if (!connected || stale || archived) return false;
+    const state = presence[thread.id] ?? thread.presence;
+    if (state?.owned) return state.running;
+    return (observed?.id === thread.id ? observed.running : null)
+      ?? (Object.hasOwn(localActivity, thread.id) || (externalActivity[thread.id] ?? (state?.threadStatus ?? thread.status) === 'active'));
+  }, [connected, stale, archived, presence, observed, externalActivity, localActivity]);
+  const rows = useMemo(() => buildSessionRows(items, { source, navigation, selectedId, runningOf,
+    localActivity: connected && !stale && !archived ? localActivity : null,
+    matchesOnly: Boolean(debouncedQuery || cwd || source || archived) }),
+  [items, source, navigation, selectedId, runningOf, localActivity, connected, stale, debouncedQuery, cwd, archived]);
   const resetKey = `${debouncedQuery}|${cwd}|${source}|${archived ? 1 : 0}`;
   const filterActive = Boolean(debouncedQuery || cwd || source || archived);
 
@@ -145,11 +156,7 @@ export function Panel({ client, sharedEvents }) {
     listBody = h(SessionRows, {
       rows,
       selectedId,
-      presenceOf: (threadId) => presence[threadId] ?? null,
-      runningOf: thread => connected && !stale && (
-        (observed?.id === thread.id ? observed.running : null) ?? externalActivity[thread.id]
-        ?? ((presence[thread.id]?.threadStatus ?? thread.status) === 'active')
-      ),
+      runningOf,
       occupiedOf: (threadId) => Boolean(occupied[threadId]),
       onSelect: id => { setSelectedId(id); if (window.innerWidth <= 760) setSidebarOpen(false); },
       onNewInProject: projectId => openNew(projectId),

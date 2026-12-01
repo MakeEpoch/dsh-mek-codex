@@ -7,16 +7,16 @@ const GROUP_HEIGHT = 36;
 const SECTION_HEIGHT = 28;
 const THREAD_HEIGHT = 32;
 
-export function ThreadRow({ thread, selected, presence, running, occupied, onSelect, standalone }) {
+export function ThreadRow({ thread, selected, running, occupied, onSelect, standalone }) {
   return h('button', {
     type: 'button', className: `cp-thread${standalone ? ' cp-thread-standalone' : ''}${selected ? ' selected' : ''}`, onClick: () => onSelect(thread.id),
     'aria-current': selected ? 'page' : undefined,
     title: `${thread.title}\n${thread.cwd} · ${sourceLabel(thread.sourceKind)} · ${formatTime(thread.updatedAt)}${occupied ? ' · 可能被其他客户端使用' : ''}`,
   }, h('span', { className: 'cp-thread-title' }, thread.title),
-    presence?.running || running ? h('span', { className: 'cp-spinner', role: 'status', 'aria-label': '运行中', title: '进行中' }) : occupied ? h('span', { className: 'cp-occupied-dot', title: '可能被其他客户端使用' }) : null);
+    running ? h('span', { className: 'cp-spinner', role: 'status', 'aria-label': '运行中', title: '进行中' }) : occupied ? h('span', { className: 'cp-occupied-dot', title: '可能被其他客户端使用' }) : null);
 }
 
-export function SessionRows({ rows, selectedId, presenceOf, runningOf, occupiedOf, onSelect, onNewInProject, canCreate, hasMore, loadingMore, onLoadMore, resetKey }) {
+export function SessionRows({ rows, selectedId, runningOf, occupiedOf, onSelect, onNewInProject, canCreate, hasMore, loadingMore, onLoadMore, resetKey }) {
   const [folded, setFolded] = useState({});
   const [expanded, setExpanded] = useState({});
   const visibleRows = useMemo(() => {
@@ -120,7 +120,6 @@ export function SessionRows({ rows, selectedId, presenceOf, runningOf, occupiedO
             : h(ThreadRow, {
                 thread: row.thread,
                 selected: row.thread.id === selectedId,
-                presence: presenceOf(row.thread.id) ?? row.thread.presence,
                 running: runningOf?.(row.thread),
                 occupied: occupiedOf(row.thread.id),
                 onSelect,

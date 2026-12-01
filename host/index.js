@@ -12,6 +12,7 @@ import { createHandlers } from './handlers.js';
 import { ReadOnlyObserver } from './observer.js';
 import { createThreadSync } from './sync.js';
 import { createThreadFeed } from './thread-feed.js';
+import { createLocalActivity } from './local-activity.js';
 import { THREAD_TOPIC, topicThreadId } from '../shared/thread-events.js';
 import { createFiles } from './files.js';
 export const name = PLUGIN_NAME;
@@ -40,8 +41,9 @@ export function apply(ctx, config = {}) {
   runtime.approvals = approvals;
 
   const observer = new ReadOnlyObserver(config);
-  const { eventBatch, ...handlers } = createHandlers(runtime, hub, store, approvals, stateDir, createNavigation(runtime, config), observer);
-  const eventStream = createEventStream(hub, eventBatch);
+  const localActivity = createLocalActivity(hub);
+  const { eventBatch, ...handlers } = createHandlers(runtime, hub, store, approvals, stateDir, createNavigation(runtime, config), observer, localActivity);
+  const eventStream = createEventStream(hub, eventBatch, localActivity.subscribe);
   const stopActivity = observer.subscribe((method, params) => {
     if (method === 'observer/disconnected') hub.push('observer/disconnected');
     else if (params?.threadId && ['thread/status/changed', 'turn/started', 'turn/completed'].includes(method)) {
@@ -49,7 +51,7 @@ export function apply(ctx, config = {}) {
       hub.push('observer/activity', { threadId: params.threadId, running });
     }
   });
-  handlers.sync = createThreadSync(runtime, hub, observer);
+  handlers.sync = createThreadSync(runtime, hub, observer, localActivity);
   const threadFeed = createThreadFeed(handlers.sync.read, hub, observer);
   handlers['thread.catchup'] = threadFeed.recover;
   ctx.inject?.(['mekEvents'], scope => {
@@ -59,7 +61,9 @@ export function apply(ctx, config = {}) {
       if (signal.aborted) return;
       void observer.connect().catch(() => {});
       output.snapshot('ready', {});
-      return subscribeEventBatches(hub, eventBatch, batch => output.emit('batch', batch));
+      const stopBatch = subscribeEventBatches(hub, eventBatch, batch => output.emit('batch', batch));
+      const stopLocal = localActivity.subscribe();
+      return () => { stopBatch(); stopLocal(); };
     }), 'codex-panel: shared MEK event topic');
     if (typeof events.registerFamily === 'function') scope.effect(() => events.registerFamily(THREAD_TOPIC, (output, { topic, signal }) => {
       const threadId = topicThreadId(topic);

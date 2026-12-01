@@ -111,6 +111,36 @@ test('shared Codex events keep private SSE and periodic RPC idle through reconne
   assert.equal(detached, true);
 });
 
+test('local activity marks and sorts unopened chats from the shared event stream', async t => {
+  const root = dom(t);
+  Object.defineProperty(document, 'hidden', { value: false, configurable: true });
+  let publish, lists = 0;
+  const api = {
+    ...client,
+    list: async () => {
+      lists++;
+      return { navigation, data: [
+        { ...meta, title: 'Quiet chat', updatedAt: 100 },
+        { ...meta, id: 't2', title: 'Running elsewhere', updatedAt: 20 },
+      ] };
+    },
+    events: async () => ({ lastSeq: 1, streamId: 'fixture', health: { status: 'connected' }, localActivity: {} }),
+  };
+  const sharedEvents = { subscribe(_topic, listener) { publish = listener; return () => {}; } };
+  const first = () => document.querySelector('.cp-thread');
+  await act(async () => root.render(h(Panel, { client: api, sharedEvents })));
+  await act(async () => publish('ready', {}));
+  assert.equal(first().textContent, 'Quiet chat');
+  await act(async () => publish('batch', { streamId: 'fixture', lastSeq: 2, localActivity: { t2: 50 } }));
+  assert.equal(first().textContent, 'Running elsewhere');
+  assert.ok(first().querySelector('[aria-label="运行中"]'));
+  assert.equal(lists, 1);
+  await act(async () => publish('batch', { streamId: 'fixture', lastSeq: 3, localActivity: {} }));
+  assert.equal(first().textContent, 'Quiet chat');
+  assert.equal(document.querySelector('.cp-thread [aria-label="运行中"]'), null);
+  assert.equal(lists, 2);
+});
+
 test('shared readonly preview starts from SSE, marks the list and only requests a cursor gap', async t => {
   const root = dom(t);
   Object.defineProperty(document, 'hidden', { value: false, configurable: true });

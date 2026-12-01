@@ -3,7 +3,7 @@ import { createHash } from 'node:crypto';
 import { badRequest, mapThread } from './helpers.js';
 import { readTurnPage } from './turn-history.js';
 
-export function createThreadSync(runtime, hub, observer) {
+export function createThreadSync(runtime, hub, observer, localActivity) {
   const pending = new Map();
   const snapshots = new Map();
 
@@ -23,14 +23,13 @@ export function createThreadSync(runtime, hub, observer) {
     const state = hub.threadState(threadId);
     const verified = source !== 'history';
     const running = verified && (thread.status?.type === 'active' || source === 'panel' && state.running === true);
-    const observation = { source, verified, state: verified ? (running ? 'running' : thread.status?.type === 'systemError' ? 'error' : 'idle') : 'unknown', activeFlags: thread.status?.activeFlags ?? [], checkedAt: Date.now() };
     // A changed rollout invalidates the stored-history projection. Loaded shared
     // threads can change in memory before disk flush, so always read their tail.
     const file = thread.path ? await stat(thread.path).catch(() => null) : null;
     const stamp = file ? `${file.dev}:${file.ino}:${file.size}:${file.mtimeMs}` : null;
     const old = snapshots.get(key);
     let page;
-    if (source === 'history' && stamp && old?.stamp === stamp && old.observation.source === source) page = old.page;
+    if (source === 'history' && stamp && old?.stamp === stamp && old.history) page = old.page;
     else {
       page = await readTurnPage(reader, { threadId, limit, itemsView: 'full', sortDirection: 'desc' }, 30_000);
       if (limit > 2 && Buffer.byteLength(JSON.stringify(page)) > 6 * 1024 * 1024) {
@@ -43,11 +42,19 @@ export function createThreadSync(runtime, hub, observer) {
         }
       }
     }
-    const turns = (page.data ?? []).map((turn, index) => !verified && index === 0 && ['interrupted', 'inProgress'].includes(turn.status)
-      ? { ...turn, recordedStatus: turn.status, status: 'unknown', statusAuthoritative: false }
+    const activeTurn = !verified && await localActivity?.inspect(thread);
+    const latest = page.data?.[0];
+    const uncertain = ['interrupted', 'inProgress', 'unknown'].includes(latest?.status);
+    const onDisk = Boolean(activeTurn);
+    const matchingTurn = onDisk && activeTurn.turnId === latest?.id;
+    const observation = { source: onDisk ? 'local' : source, verified: verified || onDisk,
+      state: running || onDisk ? 'running' : !verified ? 'unknown' : thread.status?.type === 'systemError' ? 'error' : 'idle',
+      activeFlags: thread.status?.activeFlags ?? [], checkedAt: Date.now() };
+    const turns = (page.data ?? []).map((turn, index) => !verified && index === 0 && (matchingTurn || uncertain)
+      ? { ...turn, recordedStatus: turn.status, status: matchingTurn ? 'inProgress' : 'unknown', statusAuthoritative: false }
       : { ...turn, statusAuthoritative: verified || turn.status !== 'interrupted' });
-    const revision = createHash('sha256').update(JSON.stringify({ turns, state: observation.state, source, activeFlags: observation.activeFlags })).digest('hex');
-    const result = { thread: mapThread(thread), turns, observation, revision, stamp, page, path: thread.path };
+    const revision = createHash('sha256').update(JSON.stringify({ turns, state: observation.state, source: observation.source, activeFlags: observation.activeFlags })).digest('hex');
+    const result = { thread: mapThread(thread), turns, observation, revision, stamp, history: source === 'history', page, path: thread.path };
     snapshots.delete(key); snapshots.set(key, result);
     while (snapshots.size > 8) snapshots.delete(snapshots.keys().next().value);
     return result;

@@ -56,7 +56,7 @@ export function desktopNavigation(state = {}, codexHome = join(homedir(), '.code
   const chatSort = ['created_at', 'recency_at'].includes(sortMode) ? sortMode : 'updated_at';
   return {
     projects, sections, pinned, pinnedThreads, migratedPins, pinnedItems, nativePinOrder, projectless, assignments, order,
-    expanded, projectThreadOrders, chatSort,
+    expanded, projectThreadOrders: ['created_at', 'recency_at', 'updated_at'].includes(sortMode) ? {} : projectThreadOrders, chatSort,
     sectionsMigrated: strings(layout?.appServerMigratedHostIds).includes('local'),
     projectsMigrated: ownerValue('app-server-projects-migration-by-host')?.[host]?.projectsMigrated === true,
     selectedProjectId: projectId(ownerValue('selected-project')?.projectId),

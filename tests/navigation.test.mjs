@@ -81,6 +81,22 @@ test('pinning and custom section placement do not duplicate threads', () => {
   assert.deepEqual(rows.slice(0, 3).map(row => row.label ?? row.thread.id), ['置顶', 'pin', 'Product B']);
   assert.equal(rows.find(row => row.thread?.id === 'custom').standalone, true);
 });
+test('desktop time sorting supersedes old project order and active project chats stay visible', () => {
+  const input = structuredClone(state);
+  input['sidebar-project-thread-orders'] = { a: { threadIds: ['old', 'recent', 'active'] } };
+  input['electron-persisted-atom-state']['flat-project-sidebar-preferences-v1'] = { chatSortMode: 'updated_at' };
+  const navigation = mergeNavigation(native, [], desktopNavigation(input, home));
+  const threads = [
+    { id: 'old', projectId: 'native-a', updatedAt: 2 },
+    { id: 'recent', projectId: 'native-a', updatedAt: 5 },
+    { id: 'active', projectId: 'native-a', updatedAt: 1 },
+    { id: 'pin-one', pinned: true, sectionPosition: 0, updatedAt: 1 },
+    { id: 'pin-two', pinned: true, sectionPosition: 1, updatedAt: 5 },
+  ];
+  const ids = options => buildSessionRows(threads, { navigation, ...options }).flatMap(row => row.thread ? [row.thread.id] : []);
+  assert.deepEqual(ids({ runningOf: thread => ['active', 'pin-two'].includes(thread.id) }), ['pin-one', 'pin-two', 'active', 'recent', 'old']);
+  assert.deepEqual(ids(), ['pin-one', 'pin-two', 'recent', 'old', 'active']);
+});
 test('multiple desktop accounts never merge ambiguous custom sidebar layouts', () => {
   const other = structuredClone(state);
   other['electron-persisted-atom-state']['sidebar-custom-sections-v3'].second = {sections:[{id:'foreign',name:'Other account',itemKeys:['codex:project:a']}]};
