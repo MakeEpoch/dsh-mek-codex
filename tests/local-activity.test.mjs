@@ -24,7 +24,8 @@ test('local activity requires a matching open turn and a current writer', { skip
   await mkdir(lockDir);
   await writeFile(lock, '');
   await utimes(lock, new Date(startedAt - 1000), new Date(startedAt - 1000));
-  await writeFile(path, line('task_started') + JSON.stringify({ type: 'test', text: '测试'.repeat(40000) }) + '\n');
+  const longOutput = JSON.stringify({ type: 'test', text: 'x'.repeat(9 * 1024 * 1024) }) + '\n';
+  await writeFile(path, line('task_started') + longOutput);
   const hub = new EventHub(), activity = createLocalActivity(hub, home);
   const thread = { id, path, status: { type: 'notLoaded' } };
   const runtime = { isOwned: () => false, request: async method => method === 'thread/read' ? { thread }
@@ -37,6 +38,8 @@ test('local activity requires a matching open turn and a current writer', { skip
   t.after(() => { child.stdin.end(); return exited; });
   assert.equal(await Promise.race([once(child.stdout, 'data').then(([data]) => String(data)), exited.then(() => null)]), 'held');
   assert.deepEqual(await activity.inspect(thread), { turnId, startedAt });
+  const cold = createLocalActivity(hub, home);
+  assert.deepEqual(await cold.inspect(thread), { turnId, startedAt });
   const observed = await sync({ threadId: id });
   assert.equal(observed.observation.source, 'local');
   assert.equal(observed.turns[0].status, 'inProgress');
@@ -45,8 +48,11 @@ test('local activity requires a matching open turn and a current writer', { skip
   assert.equal(beforeHistory.observation.state, 'running');
   assert.deepEqual(beforeHistory.turns, []);
 
-  await appendFile(path, line('task_complete'));
+  await appendFile(path, line('task_complete').slice(0, -2));
+  assert.deepEqual(await activity.inspect(thread), { turnId, startedAt });
+  await appendFile(path, '}\n' + longOutput);
   assert.equal(await activity.inspect(thread), null);
+  assert.equal(await createLocalActivity(hub, home).inspect(thread), null);
   await appendFile(path, line('task_started'));
   await utimes(lock, new Date(), new Date());
   assert.equal(await activity.inspect(thread), null);

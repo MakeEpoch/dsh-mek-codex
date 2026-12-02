@@ -103,12 +103,17 @@ export function Conversation({ client, threadId, connected, streaming, sharedEve
   const latestTurn = turns.at(-1);
   const firstUnread = meta?.readState?.firstUnread;
   const unreadRevision = firstUnread && meta.readState.revision;
+  const unreadTurn = firstUnread?.type === 'turn' ? turns.find(turn => turn.id === firstUnread.turnId) : undefined;
   // A receipt may already refer to a newer turn than the transcript page.
   const unreadTurnLoaded = firstUnread?.type === 'threadStart' || firstUnread?.type === 'turn' && (
-    turns.some(turn => turn.id === firstUnread.turnId) || sortableTurnId.test(firstUnread.turnId) && sortableTurnId.test(latestTurn?.id)
+    unreadTurn || sortableTurnId.test(firstUnread.turnId) && sortableTurnId.test(latestTurn?.id)
       && firstUnread.turnId.toLowerCase() < latestTurn.id.toLowerCase());
+  // A later interruption in stored history does not make an earlier completed reply unreadable.
+  const completedReplyBeforeUnverifiedTurn = latestTurn?.status === 'unknown' && latestTurn.recordedStatus === 'interrupted'
+    && unreadTurn?.status === 'completed' && unreadTurn.items?.length && unreadTurn.itemsView !== 'summary';
   const canMarkRead = connected && latestVisible && !fileTarget && !imageTarget && !running && !loading && !error && unreadTurnLoaded
-    && latestTurn?.items?.length && latestTurn.itemsView !== 'summary' && ['completed', 'interrupted', 'failed'].includes(latestTurn.status);
+    && latestTurn?.items?.length && latestTurn.itemsView !== 'summary'
+    && (completedReplyBeforeUnverifiedTurn || ['completed', 'interrupted', 'failed'].includes(latestTurn.status));
   useEffect(() => {
     if (!canMarkRead || !unreadRevision || typeof client.markRead !== 'function') return;
     const mark = () => {

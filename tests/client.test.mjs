@@ -189,6 +189,43 @@ test('a folded project shows active work, then a completed chat stays unread unt
   assert.equal(document.querySelector('.cp-group[aria-expanded="false"] .cp-unread-dot'), null);
 });
 
+test('opening a completed unread reply clears its badge even when later history is unverified', async t => {
+  const root = dom(t);
+  Object.defineProperty(document, 'hidden', { value: false, configurable: true });
+  const subscribers = new Map(), marks = [];
+  const readState = { firstUnread: { type: 'turn', turnId: 'turn-1' }, revision: 'unread' };
+  const api = {
+    ...client,
+    list: async () => ({ navigation, data: [{ ...meta, readState }] }),
+    events: async () => ({ lastSeq: 1, streamId: 'panel', health: { status: 'connected' } }),
+    markRead: async params => {
+      marks.push(params);
+      return { readState: { firstUnread: null, revision: 'read' } };
+    },
+  };
+  const sharedEvents = { topicFamilies: true, subscribe(topic, listener) {
+    subscribers.set(topic, listener);
+    return () => subscribers.delete(topic);
+  } };
+  await act(async () => root.render(h(Panel, { client: api, sharedEvents })));
+  await act(async () => subscribers.get('codex.events')('ready', {}));
+  assert.ok(document.querySelector('.cp-thread .cp-unread-dot'));
+  await click('Example conversation');
+  const receive = subscribers.get(threadTopic('t1'));
+  const reply = { ...turns[0], itemsView: 'full' };
+  const later = { id: 'later', status: 'unknown', itemsView: 'full', items: reply.items };
+  const snapshot = {
+    streamId: 'thread', thread: { ...meta, readState }, nextCursor: null,
+    observation: { source: 'history', verified: false, state: 'unknown' },
+    turnIds: [later.id, reply.id], 'turn:turn-1': reply,
+  };
+  await act(async () => receive('thread', { ...snapshot, seq: 1, 'turn:later': { ...later, recordedStatus: 'inProgress' } }));
+  assert.deepEqual(marks, []);
+  await act(async () => receive('thread-update', { streamId: 'thread', seq: 2, 'turn:later': { ...later, recordedStatus: 'interrupted' } }));
+  assert.deepEqual(marks, [{ threadId: 't1', expectedRevision: 'unread' }]);
+  assert.equal(document.querySelector('.cp-thread .cp-unread-dot'), null);
+});
+
 test('shared readonly preview starts from SSE, marks the list and only requests a cursor gap', async t => {
   const root = dom(t);
   Object.defineProperty(document, 'hidden', { value: false, configurable: true });

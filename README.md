@@ -43,7 +43,7 @@ MakeEpoch 的 DSH Codex 集成插件。在 DSH 中浏览 Codex 会话、查看�
 从 [Releases](https://github.com/MakeEpoch/dsh-mek-codex/releases) 下载发行包，然后执行：
 
 ```sh
-dsh plugin --profile web add -w ./dsh-mek-events-0.1.1.tgz ./dsh-mek-codex-0.2.10.tgz --ignore-scripts
+dsh plugin --profile web add -w ./dsh-mek-events-0.1.1.tgz ./dsh-mek-codex-0.2.11.tgz --ignore-scripts
 ```
 
 `dsh-mek-events` 安装包从 [DSH 插件生态发行页](https://github.com/MakeEpoch/dsh-plugins/releases) 获取。也可在仓库内构建 Codex 安装包：
@@ -62,7 +62,7 @@ npm pack
 
 ```sh
 dsh plugin --profile web remove dsh-codex-panel
-dsh plugin --profile web add -w ./dsh-mek-codex-0.2.10.tgz --ignore-scripts
+dsh plugin --profile web add -w ./dsh-mek-codex-0.2.11.tgz --ignore-scripts
 ```
 
 新版保留 `codex-panel` 配置行和面板 ID，继续使用 `$DSH_HOME/codex-panel/state.json`（未设 DSH_HOME 时为 `~/.dsh/codex-panel/state.json`），并兼容旧 RPC 路径。自定义的 `stateDir`、`codexBin` 配置应原样保留。

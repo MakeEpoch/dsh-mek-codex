@@ -7,41 +7,45 @@ const THREAD_ID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 const MAX_TRACKED = 300;
 const CHECK_INTERVAL_MS = 3000;
 const READ_BLOCK = 64 * 1024;
-const MAX_TAIL = 8 * 1024 * 1024;
 
-async function latestBoundary(path, size) {
-  const file = await open(path, 'r');
+function turnBoundary(bytes) {
+  if (!bytes.includes('"task_started"') && !bytes.includes('"task_complete"') && !bytes.includes('"turn_aborted"')) return undefined;
   try {
-    const buffer = Buffer.alloc(READ_BLOCK);
-    let partial = Buffer.alloc(0);
-    const start = Math.max(0, size - MAX_TAIL);
-    for (let end = size; end > start;) {
-      const offset = Math.max(start, end - READ_BLOCK);
-      const { bytesRead } = await file.read(buffer, 0, end - offset, offset);
-      if (bytesRead !== end - offset) return null;
-      const chunk = Buffer.concat([buffer.subarray(0, bytesRead), partial]);
-      let lineEnd = chunk.length;
-      for (let i = chunk.length - 1; i >= (offset === 0 ? -1 : 0); i--) {
-        if (i !== -1 && chunk[i] !== 10) continue;
-        const line = chunk.toString('utf8', i + 1, lineEnd);
-        lineEnd = i;
-        if (!/"(?:task_started|task_complete|turn_aborted)"/.test(line)) continue;
-        try {
-          const event = JSON.parse(line);
-          if (event.type !== 'event_msg') continue;
-          const { type, turn_id: turnId } = event.payload ?? {};
-          if (type === 'task_complete' || type === 'turn_aborted') return null;
-          const startedAt = Date.parse(event.timestamp);
-          if (type === 'task_started' && THREAD_ID.test(turnId) && Number.isFinite(startedAt)) return { turnId, startedAt };
-        } catch { /* The rollout may end with a partial JSON line. */ }
+    const event = JSON.parse(bytes.toString('utf8'));
+    if (event?.type !== 'event_msg') return undefined;
+    const { type, turn_id: turnId } = event.payload ?? {};
+    if (type === 'task_complete' || type === 'turn_aborted') return null;
+    const startedAt = Date.parse(event.timestamp);
+    if (type === 'task_started' && THREAD_ID.test(turnId) && Number.isFinite(startedAt)) return { turnId, startedAt };
+  } catch { /* Ignore malformed records. */ }
+}
+
+async function latestBoundary(file, start, size) {
+  const buffer = Buffer.alloc(READ_BLOCK);
+  let completeOffset, fragments = [];
+  for (let end = size; end > start;) {
+    const offset = Math.max(start, end - READ_BLOCK);
+    const { bytesRead } = await file.read(buffer, 0, end - offset, offset);
+    if (bytesRead !== end - offset) throw new Error('Rollout changed during read');
+    const chunk = buffer.subarray(0, bytesRead);
+    let lineEnd = chunk.length;
+    for (let i = chunk.lastIndexOf(10); i >= 0; i = i ? chunk.lastIndexOf(10, i - 1) : -1) {
+      if (completeOffset === undefined) {
+        completeOffset = offset + i + 1;
+      } else {
+        const head = chunk.subarray(i + 1, lineEnd);
+        if (fragments.length) fragments.push(head);
+        const boundary = turnBoundary(fragments.length ? Buffer.concat(fragments.reverse()) : head);
+        if (boundary !== undefined) return { completeOffset, boundary };
       }
-      partial = chunk.subarray(0, lineEnd);
-      end = offset;
+      lineEnd = i;
+      fragments = [];
     }
-    return null;
-  } finally {
-    await file.close();
+    if (completeOffset !== undefined && lineEnd) fragments.push(Buffer.from(chunk.subarray(0, lineEnd)));
+    end = offset;
   }
+  return { completeOffset: completeOffset ?? start,
+    boundary: fragments.length ? turnBoundary(Buffer.concat(fragments.reverse())) : undefined };
 }
 
 async function writerHolds(lockPath, startedAt) {
@@ -72,14 +76,30 @@ export function createLocalActivity(hub, codexHome = process.env.CODEX_HOME || j
     const lockPath = join(codexHome, 'thread-writer-locks', id + '.lock');
     const task = (async () => {
       await stat(lockPath);
-      const file = await stat(path);
-      if (!file.isFile()) return null;
-      const stamp = `${file.dev}:${file.ino}:${file.size}:${file.mtimeMs}`;
-      const previous = cache.get(id);
-      const turn = previous?.stamp === stamp ? previous.turn : await latestBoundary(path, file.size);
+      const file = await open(path, 'r');
+      let next;
+      try {
+        const info = await file.stat();
+        if (!info.isFile()) return null;
+        const { dev, ino, size, mtimeMs } = info;
+        const previous = cache.get(id);
+        const sameFile = previous?.path === path && previous.dev === dev && previous.ino === ino;
+        if (sameFile && previous.size === size && previous.mtimeMs === mtimeMs) {
+          next = previous;
+        } else {
+          // Codex appends to the rollout. Keep the last complete line so a split write can be read next time.
+          const appended = sameFile && previous.size < size;
+          const { completeOffset, boundary } = await latestBoundary(file, appended ? previous.completeOffset : 0, size);
+          const turn = boundary === undefined && appended ? previous.turn : boundary;
+          next = { path, dev, ino, size, mtimeMs, completeOffset, turn };
+        }
+      } finally {
+        await file.close();
+      }
       cache.delete(id);
-      cache.set(id, { stamp, turn });
+      cache.set(id, next);
       if (cache.size > MAX_TRACKED) cache.delete(cache.keys().next().value);
+      const { turn } = next;
       return turn && await writerHolds(lockPath, turn.startedAt) ? turn : null;
     })().catch(() => null).finally(() => {
       if (pending.get(id)?.task === task) pending.delete(id);
