@@ -51,6 +51,40 @@ test('selected thread observers share one file watch and recover deltas by curso
   assert.equal(hub.listeners.size, 0);
 });
 
+test('shared history keeps full replies and cursors when generated images exceed the snapshot budget', async t => {
+  const result = 'A'.repeat(4 * 1024 * 1024);
+  const image = { id: 'image', type: 'imageGeneration', status: 'completed', savedPath: '/generated/image.png', result };
+  const reply = { id: 'reply', type: 'agentMessage', text: 'Progress after generating two images' };
+  const attached = { id: 'user', type: 'userMessage', content: [{ type: 'image', url: 'data:image/png;base64,ABCD' }] };
+  const turn = { id: 'large', status: 'completed', itemsView: 'full', items: [attached, image, { ...image, id: 'image-2' }, reply] };
+  const older = { id: 'older', status: 'completed', itemsView: 'full', items: [{ ...reply, id: 'older-reply' }] };
+  const queries = [];
+  const runtime = { isOwned: () => false, async request(method, params) {
+    if (method === 'thread/read') return { thread: { id: 't' } };
+    assert.equal(method, 'thread/turns/list');
+    queries.push(params.itemsView);
+    return { data: params.itemsView === 'full' ? [turn, older] : [{ ...turn, itemsView: 'summary', items: [attached] }], nextCursor: 'older-page' };
+  } };
+  const hub = new EventHub();
+  const feed = createThreadFeed(createThreadSync(runtime, hub).read, hub);
+  t.after(() => feed.close());
+  const snapshot = await new Promise((resolve, reject) => feed.follow('t', {
+    snapshot: (_event, value) => resolve(value), emit: (_event, error) => reject(new Error(error.message)),
+  }));
+  assert.deepEqual(queries, ['full']);
+  assert.equal(snapshot.nextCursor, 'older-page');
+  assert.deepEqual(snapshot.turnIds, ['large', 'older']);
+  const { result: _result, ...metadata } = image;
+  assert.deepEqual(snapshot['turn:large'].items, [attached, metadata, { ...metadata, id: 'image-2' }, reply]);
+  assert.equal(snapshot['turn:large'].itemsView, 'full');
+  assert.equal(turn.items[1].result, result);
+
+  const itemEvent = hub.push('item/completed', { threadId: 't', item: image });
+  const turnEvent = hub.push('turn/completed', { threadId: 't', turn });
+  assert.deepEqual(itemEvent.params.item, metadata);
+  assert.deepEqual(turnEvent.params.turn.items, snapshot['turn:large'].items);
+});
+
 test('cold history cannot turn an external active session into an interrupted verdict', async t => {
   const dir = await mkdtemp(join(tmpdir(), 'mek-sync-')); t.after(() => rm(dir, { recursive: true, force: true }));
   const file = join(dir, 'rollout'); await writeFile(file, 'one');

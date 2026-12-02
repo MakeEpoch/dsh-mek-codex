@@ -1,5 +1,6 @@
 import { EVENT_BUFFER_PER_THREAD } from './constants.js';
 import { randomUUID } from 'node:crypto';
+import { withoutGeneratedImageResult, withoutGeneratedImageResults } from './turn-items.js';
 
 export class EventHub {
   constructor() {
@@ -13,6 +14,10 @@ export class EventHub {
   }
 
   push(method, params = {}) {
+    const item = withoutGeneratedImageResult(params?.item);
+    const turn = withoutGeneratedImageResults(params?.turn);
+    if (item !== params?.item) params = { ...params, item };
+    if (turn !== params?.turn) params = { ...params, turn };
     const threadId = params?.threadId ?? null;
     const event = { seq: ++this.seq, method, at: Date.now(), params };
     const key = threadId ?? '(global)';
