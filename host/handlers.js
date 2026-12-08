@@ -268,12 +268,17 @@ export function createHandlers(runtime, hub, store, approvals, stateDir, navigat
         throw badRequest('会话正在运行，请对当前轮次追加指令或等待完成', 'turn-active');
       }
       const requestReceipts = receipt ? { ...record.requestReceipts, [receipt.requestId]: receipt } : null;
+      const newThread = runtime.owns.get(threadId)?.newThread;
       store.set(threadId, { resumeSafe: false, lastTurnId: null, pendingText: receipt ? '' : text, completionTurnId: null, unsafeAt: Date.now(), ...(requestReceipts ? { requestReceipts } : {}) });
       hub.push('presence/changed', { threadId, presence: presenceOf(threadId) });
       try {
         const result = await runtime.request('turn/start', { threadId, input }, 60_000);
         const turnId = result?.turn?.id ?? null;
         if (!turnId) throw new Error('turn/start 未返回轮次 ID');
+        if (newThread && !newThread.preview && text.trim()) {
+          newThread.preview = text.trim().slice(0, 500);
+          if (!newThread.name) hub.push('thread/preview/updated', { threadId, title: mapThread(newThread).title });
+        }
         const completed = Boolean(turnId && store.get(threadId).completionTurnId === turnId);
         store.set(threadId, { lastTurnId: turnId, resumeSafe: completed,
           ...(requestReceipts ? { requestReceipts: { ...requestReceipts, [receipt.requestId]: { ...receipt, turnId } } } : {}) });
@@ -362,7 +367,7 @@ export function createHandlers(runtime, hub, store, approvals, stateDir, navigat
     return { data: result?.data ?? [] };
   }
 
-  function eventBatch(events, full = false) {
+  function eventBatch(events, full = false, baseline = false) {
     const runtimeChanged = events.some(event => event.method === 'runtime/changed');
     const fullPresence = full || runtimeChanged;
     const ids = fullPresence
@@ -371,6 +376,10 @@ export function createHandlers(runtime, hub, store, approvals, stateDir, navigat
     const presence = Object.fromEntries([...new Set(ids)].filter(id => id && id !== '(global)').map(id => [id, presenceOf(id)]));
     return {
       events, lastSeq: hub.lastSeq, streamId: hub.streamId, presence, fullPresence,
+      ...(baseline ? { activeTurns: Object.fromEntries(Object.keys(presence).flatMap(id => {
+        const { turnId } = hub.threadState(id);
+        return presence[id].running && turnId ? [[id, turnId]] : [];
+      })) } : {}),
       ...(localActivity && (full || events.some(event => event.method === 'observer/localActivity')) ? { localActivity: localActivity.snapshot() } : {}),
       ...(full || runtimeChanged || events.some(event => event.method.startsWith('approval/')) ? { pendingApprovals: approvals.snapshot() } : {}),
       ...(full || runtimeChanged ? { health: runtime.snapshot() } : {}),
@@ -380,20 +389,18 @@ export function createHandlers(runtime, hub, store, approvals, stateDir, navigat
   async function pollEvents(payload) {
     const threadId = payload?.threadId ? String(payload.threadId) : null;
     const timeoutMs = Math.max(0, Math.min(Number(payload?.timeoutMs ?? 15_000) || 0, 30_000));
-    let since = Number(payload?.since);
-    const reset = Boolean(payload?.streamId && payload.streamId !== hub.streamId) || since > hub.lastSeq || since > 0 && since < hub.evictedThrough;
-    if (!Number.isFinite(since) || since < 0 || reset) since = 0;
-    let events = hub.eventsSince(since, threadId);
-    if (!events.length && !reset && timeoutMs > 0) {
+    const since = Number(payload?.since ?? 0);
+    const streamId = payload?.streamId;
+    let recovery = hub.recover(since, streamId, threadId);
+    if (!recovery.events.length && !recovery.baseline && timeoutMs > 0) {
       const stop = localActivity?.subscribe();
       try {
         await hub.waitForEvent(timeoutMs);
-        events = hub.eventsSince(since, threadId);
-        return { ...eventBatch(events, true), reset };
+        recovery = hub.recover(since, streamId, threadId);
       }
       finally { stop?.(); }
     }
-    return { ...eventBatch(events, true), reset };
+    return { ...eventBatch(recovery.events, true, recovery.baseline), reset: recovery.reset };
   }
 
   async function presencePayload(payload) {
@@ -558,6 +565,8 @@ export function createHandlers(runtime, hub, store, approvals, stateDir, navigat
     const nameValue = String(payload?.name ?? '').trim();
     if (!threadId || !nameValue) throw badRequest('缺少 threadId 或 name');
     await runtime.request('thread/name/set', { threadId, name: nameValue }, 30_000);
+    const newThread = runtime.owns.get(threadId)?.newThread;
+    if (newThread) newThread.name = nameValue;
     return { threadId, name: nameValue };
   }
 

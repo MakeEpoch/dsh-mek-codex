@@ -2,6 +2,11 @@ import { useState, useEffect, useRef, useCallback } from 'react';
 import { PAGE_SIZE } from '../constants.js';
 import { createListCache } from '../list-cache.js';
 
+function withTitle(thread, change) {
+  if (!change || change.title === thread.title || change.preview && thread.title && thread.title !== '(无标题)') return thread;
+  return { ...thread, title: change.title };
+}
+
 export function useSessionList({ client, connected, query, cwd, archived, setPresence }) {
   const key = JSON.stringify([query, cwd, archived]);
   const isDefault = !query && !cwd && !archived;
@@ -44,7 +49,7 @@ export function useSessionList({ client, connected, query, cwd, archived, setPre
       loading: reset && (previous.key !== key || !previous.items.length && !previous.navigation),
       updating: reset, loadingMore: !reset, error: '',
     }));
-    const request = { key, reset, controller, changedReadStates: new Map() };
+    const request = { key, reset, controller, changedReadStates: new Map(), changedTitles: new Map() };
     request.promise = (async () => {
       try {
         const data = [];
@@ -67,14 +72,16 @@ export function useSessionList({ client, connected, query, cwd, archived, setPre
             const row = thread.sectionPosition == null && sameSection && existing?.sectionPosition != null
               ? { ...thread, sectionPosition: existing.sectionPosition }
               : thread;
+            const titled = withTitle(row, request.changedTitles.get(thread.id));
             map.set(thread.id, request.changedReadStates.has(thread.id)
-              ? { ...row, readState: request.changedReadStates.get(thread.id) } : row);
+              ? { ...titled, readState: request.changedReadStates.get(thread.id) } : titled);
           }
           return { ...previous, key, items: [...map.values()], navigation: firstPage.navigation ?? previous.navigation,
             cursor: cursor ?? null, pageCount: reset ? pageCount : previous.pageCount + pageCount,
             loading: false, updating: false, loadingMore: false, error: '', stale: false, ready: true };
         });
-        if (reset && isDefault) cache.write(firstPage.data, firstPage.navigation ?? stateRef.current.navigation);
+        if (reset && isDefault) cache.write(Array.isArray(firstPage.data) ? firstPage.data.map(thread => withTitle(thread, request.changedTitles.get(thread?.id))) : [],
+          firstPage.navigation ?? stateRef.current.navigation);
         setKnownCwds(previous => [...new Set([...previous, ...data.map(thread => thread.cwd).filter(Boolean)])].sort());
         setKnownSources(previous => [...new Set([...previous, ...data.map(thread => thread.sourceKind).filter(Boolean)])].sort());
         setPresence(previous => {
@@ -102,6 +109,17 @@ export function useSessionList({ client, connected, query, cwd, archived, setPre
 
   const refreshList = useCallback(options => fetchPage(null, { reset: true, force: options?.force === true,
     afterPending: options?.afterPending === true }), [fetchPage]);
+  const updateTitle = useCallback((id, title, preview = false) => {
+    const change = { title, preview };
+    const changes = pending.current?.changedTitles;
+    if (changes && (!preview || !changes.has(id))) changes.set(id, change);
+    setState(previous => {
+      const row = previous.items.find(thread => thread.id === id);
+      if (!row) return previous;
+      const updated = withTitle(row, change);
+      return updated === row ? previous : { ...previous, items: previous.items.map(thread => thread === row ? updated : thread) };
+    });
+  }, []);
   const updateReadState = useCallback((id, readState, expectedRevision) => {
     const changes = pending.current?.changedReadStates;
     const canReplace = previous => !expectedRevision || !previous || previous.revision === expectedRevision;
@@ -120,5 +138,5 @@ export function useSessionList({ client, connected, query, cwd, archived, setPre
 
   // Do not paint old unfiltered results while a different query is pending.
   const view = state.key === key ? state : { ...state, items: [], cursor: null, loading: connected, updating: false, error: '', stale: false, ready: false };
-  return { ...view, navigation: state.navigation, knownCwds, knownSources, refreshList, loadMore, updateReadState };
+  return { ...view, navigation: state.navigation, knownCwds, knownSources, refreshList, loadMore, updateReadState, updateTitle };
 }

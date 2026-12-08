@@ -162,6 +162,10 @@ export class CodexRuntime {
     const transport = new LineTransport(child);
     this.transport = transport;
     transport.onNotification((method, params) => {
+      if (method === 'thread/name/updated') {
+        const newThread = this.owns.get(params?.threadId)?.newThread;
+        if (newThread) newThread.name = params.threadName;
+      }
       this.hub.push(method, params);
       if (method === 'turn/completed') this.onTurnCompleted(params);
     });

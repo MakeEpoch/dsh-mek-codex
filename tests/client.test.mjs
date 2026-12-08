@@ -976,6 +976,42 @@ test('the project row sets the project and directory and opens an empty chat for
   assert.equal(input.value, '');
 });
 
+test('new chat titles update over shared events while the chat is running and a list refresh is pending', async t => {
+  const root = dom(t);
+  Object.defineProperty(document, 'hidden', { value: false });
+  const untitled = { ...meta, title: '(无标题)', turnCount: 0 };
+  let publish, resolveList, lists = 0;
+  const sharedEvents = { subscribe(_topic, listener) { publish = listener; return () => {}; } };
+  const snapshot = { navigation, data: [untitled] };
+  const api = {
+    ...client,
+    events: async () => ({ lastSeq: 0, streamId: 'fixture', health: { status: 'connected' } }),
+    list: async () => ++lists === 1 ? snapshot : new Promise(resolve => { resolveList = resolve; }),
+    read: async () => untitled,
+  };
+  const event = (seq, method, params) => ({ seq, method, at: Date.now(), params: { threadId: untitled.id, ...params } });
+  const batch = (lastSeq, events) => publish('batch', { streamId: 'fixture', lastSeq, events, presence: { t1: { owned: true, running: true } } });
+  const checkTitle = title => {
+    assert.equal(document.querySelector('.cp-thread-title').textContent, title);
+    assert.equal(document.querySelector('.cp-chat-heading h2').textContent, title);
+  };
+
+  await act(async () => root.render(h(Panel, { client: api, sharedEvents })));
+  await act(async () => publish('ready', {}));
+  await click(untitled.title);
+  checkTitle(untitled.title);
+  await act(async () => batch(2, [event(1, 'turn/started', { turn: { id: 'first' } }), event(2, 'thread/preview/updated', { title: '第一条消息' })]));
+  checkTitle('第一条消息');
+  assert.equal(lists, 1);
+  await click('刷新');
+  await act(async () => batch(4, [event(3, 'thread/name/updated', { threadName: '自动生成的标题' }), event(4, 'thread/preview/updated', { title: '第一条消息' })]));
+  checkTitle('自动生成的标题');
+  await act(async () => resolveList(snapshot));
+  checkTitle('自动生成的标题');
+  assert.ok(document.querySelector('.cp-thread [aria-label="运行中"]'));
+  assert.equal(lists, 2);
+});
+
 test('project actions require a second confirmation for archive and removal and report partial archive', async t => {
   const root = dom(t);
   const calls = [];
@@ -1103,12 +1139,23 @@ test('composer maps Enter to send or steer, preserves IME and exposes stop while
   const root = dom(t); const calls = [];
   const props = { draft: 'continue', setDraft: () => {}, attachments: [], setAttachments: () => {}, onSend: () => calls.push('send'), onSteer: () => calls.push('steer'), onInterrupt: () => calls.push('stop') };
   await act(async () => root.render(h(Composer, props)));
-  const enter = async options => act(async () => document.querySelector('textarea').dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Enter', bubbles: true, ...options })));
-  await enter({ shiftKey: true }); await enter({ isComposing: true });
+  const enter = async options => {
+    const event = new window.KeyboardEvent('keydown', { key: 'Enter', keyCode: 13, bubbles: true, cancelable: true, ...options });
+    await act(async () => document.querySelector('textarea').dispatchEvent(event));
+    return event.defaultPrevented;
+  };
+  const safariImeEnter = { isComposing: false, keyCode: 229 };
+  assert.equal(await enter({ shiftKey: true }), false);
+  assert.equal(await enter({ isComposing: true }), false);
+  assert.equal(await enter(safariImeEnter), false);
   assert.deepEqual(calls, []);
-  await enter({}); assert.deepEqual(calls, ['send']);
+  assert.equal(await enter({}), true);
+  assert.deepEqual(calls, ['send']);
   await act(async () => root.render(h(Composer, { ...props, running: true })));
-  await enter({}); await click('中断');
+  assert.equal(await enter(safariImeEnter), false);
+  assert.deepEqual(calls, ['send']);
+  assert.equal(await enter({}), true);
+  await click('中断');
   assert.deepEqual(calls, ['send', 'steer', 'stop']);
 });
 test('browsing history does not jump for new output and exposes return to latest', async t => {

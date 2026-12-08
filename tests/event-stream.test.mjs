@@ -67,12 +67,14 @@ async function readBatch(reader) {
 
 test('SSE sends a snapshot, coalesces live events, replays the missed suffix and removes closed clients', async t => {
   const { hub, stream } = setup(t);
+  const old = hub.push('item/completed', { threadId: 'other', item: { aggregatedOutput: 'previous output' } });
   const abort = new AbortController();
   const response = stream.fetch(new Request('http://local/events', { signal: abort.signal }));
   assert.match(response.headers.get('content-type'), /^text\/event-stream/);
   const reader = response.body.getReader();
   const initial = await readBatch(reader);
   assert.equal(initial.fullPresence, true);
+  assert.equal(initial.lastSeq, old.seq);
   assert.deepEqual(initial.events, []);
   const started = hub.push('turn/started', { threadId: 'thread' });
   const delta = hub.push('item/agentMessage/delta', { threadId: 'thread', delta: '你好' });
@@ -88,11 +90,31 @@ test('SSE sends a snapshot, coalesces live events, replays the missed suffix and
   assert.deepEqual(replay.events, [completed]);
 
   const restarted = stream.fetch(new Request('http://local/events?since=1&streamId=previous-host')).body.getReader();
-  assert.equal((await readBatch(restarted)).reset, true);
+  const reset = await readBatch(restarted);
+  assert.equal(reset.reset, true);
+  assert.deepEqual(reset.events, []);
   await restarted.cancel();
   stream.close();
   assert.equal((await reconnect.read()).done, true);
   assert.equal(hub.listeners.size, 0);
+});
+
+test('event recovery keeps a bounded ordered suffix and replaces unavailable replay with a baseline', () => {
+  const hub = new EventHub();
+  const a = hub.push('item/started', { threadId: 'a' });
+  const b = hub.push('item/started', { threadId: 'b' });
+  const delta = hub.push('item/agentMessage/delta', { threadId: 'a' });
+  const global = hub.push('runtime/changed');
+  assert.deepEqual(hub.recover(0, hub.streamId).events, [a, b, delta, global]);
+  assert.deepEqual(hub.recover(a.seq, hub.streamId, 'a').events, [delta, global]);
+  assert.deepEqual(hub.recover(hub.lastSeq, hub.streamId), { events: [], reset: false, baseline: false });
+  const baseline = { events: [], reset: true, baseline: true };
+  const large = hub.push('item/completed', { threadId: 'a', item: { aggregatedOutput: '汉'.repeat(100_000) } });
+  assert.deepEqual(hub.recover(global.seq, hub.streamId), baseline);
+  for (let index = 0; index < 513; index++) hub.push('small', { threadId: 'b' });
+  assert.deepEqual(hub.recover(large.seq, hub.streamId), baseline);
+  for (let index = 0; index < 4_000; index++) hub.push('small', { threadId: 'b' });
+  assert.deepEqual(hub.recover(a.seq, hub.streamId), baseline);
 });
 
 test('the client decodes split UTF-8 SSE frames, ignores keepalives and resumes with its cursor', async t => {

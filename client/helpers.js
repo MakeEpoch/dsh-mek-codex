@@ -165,10 +165,10 @@ export function presenceLabel(presence, occupied) {
 }
 
 /** Merge live deltas with authoritative completed items. */
-export function mergeLiveItems(live) {
+export function mergeLiveItems(live, savedItems = []) {
   if (!live) return [];
   const map = new Map();
-  for (const item of live.items ?? []) if (item?.id) map.set(item.id,
+  for (const item of [...savedItems, ...(live.items ?? [])]) if (item?.id) map.set(item.id,
     item.type === 'reasoning' ? { ...item, reasoningActive: live.activeReasoningId === item.id } : item);
   for (const [itemId, text] of Object.entries(live.deltas ?? {})) {
     const existing = map.get(itemId);

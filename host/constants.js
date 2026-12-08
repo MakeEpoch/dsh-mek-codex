@@ -6,5 +6,7 @@ export const MAX_BODY_BYTES = 8 << 20; // 8 MiB (image upload)
 export const KILL_GRACE_MS = 3_000;
 export const APPROVAL_TIMEOUT_MS = 120_000;
 export const EVENT_BUFFER_PER_THREAD = 4_000;
+export const MAX_EVENT_REPLAY_COUNT = 512;
+export const MAX_EVENT_REPLAY_BYTES = 256 * 1024;
 export const MAX_PAGE = 100;
 export const MAX_TURNS_PAGE = 50;

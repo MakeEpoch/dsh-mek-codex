@@ -6,7 +6,7 @@ export function mergeRecentTurns(previous, incoming) {
   return [...map.values()];
 }
 
-export function useConversationSync({ client, threadId, enabled, owned, onSnapshot, intervalMs = 3000, eventDriven, completedTurnId }) {
+export function useConversationSync({ client, threadId, enabled, owned, onSnapshot, intervalMs = 3000, eventDriven, completedTurnId, recoveryRevision }) {
   const callback = useRef(onSnapshot);
   callback.current = onSnapshot;
   const completion = useRef(completedTurnId);
@@ -59,7 +59,7 @@ export function useConversationSync({ client, threadId, enabled, owned, onSnapsh
       window.removeEventListener('focus', focus);
       document.removeEventListener('visibilitychange', focus);
     };
-  }, [client, threadId, enabled, owned, intervalMs, eventDriven]);
+  }, [client, threadId, enabled, owned, intervalMs, eventDriven, recoveryRevision]);
   useEffect(() => {
     if (completedTurnId) refreshAfterTurn.current?.(completedTurnId);
   }, [completedTurnId]);

@@ -31,7 +31,9 @@ export function Composer({ client, threadId, draft, setDraft, attachments, setAt
           if (images.length && !busy) { if (!event.clipboardData.getData('text/plain')) event.preventDefault(); void onFiles(images); }
         },
         onKeyDown: event => {
-          if (event.key !== 'Enter' || event.shiftKey || event.nativeEvent.isComposing) return;
+          const { isComposing, keyCode } = event.nativeEvent;
+          // Safari can end composition before keydown but still reports IME key code 229.
+          if (event.key !== 'Enter' || event.shiftKey || isComposing || keyCode === 229) return;
           event.preventDefault();
           if (busy || voice.active || !hasContent) return;
           if (running) void onSteer(); else if (!blocked) void onSend();

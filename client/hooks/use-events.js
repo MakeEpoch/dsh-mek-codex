@@ -4,14 +4,14 @@ import { decisionLabel } from '../helpers.js';
 import { appendReasoningDelta } from '../reasoning.js';
 import { followSharedEvents } from '../event-stream.js';
 
-export function useEvents({ client, sharedEvents, connected, pushNotice, setLiveByThread, setPresence, setApprovals, onListChanged, onHealth, onExternalActivity, setLocalActivity, onReadState }) {
+export function useEvents({ client, sharedEvents, connected, pushNotice, setLiveByThread, setPresence, setApprovals, onListChanged, onHealth, onExternalActivity, setLocalActivity, onReadState, onTitleChanged, onReset }) {
   const callbacks = useRef(null);
-  callbacks.current = { onListChanged, onHealth, onExternalActivity, onReadState };
+  callbacks.current = { onListChanged, onHealth, onExternalActivity, onReadState, onTitleChanged, onReset };
   const cursor = useRef({ since: 0 });
   const localActivity = useRef({});
   const [source, setSource] = useState(null);
   const applyEvent = useCallback(
-    (event) => {
+    (event, recovered = false) => {
       const { method, params } = event;
       const threadId = params?.threadId ?? null;
       if (method === 'observer/activity' || method === 'observer/disconnected') {
@@ -25,6 +25,7 @@ export function useEvents({ client, sharedEvents, connected, pushNotice, setLive
           turnId: params.turn?.id ?? null,
           completedTurnId: previous.completedTurnId,
           status: 'running',
+          recovered,
           items: [],
           deltas: {},
           reasoning: {},
@@ -150,12 +151,18 @@ export function useEvents({ client, sharedEvents, connected, pushNotice, setLive
 
   const applyBatch = useCallback((result, subscribedAt, streaming) => {
     let localTurnFinished = false;
+    let titleCleared = false;
     const recovering = Boolean(cursor.current.streamId);
-    if (result.reset || result.lastSeq < cursor.current.since) {
+    const reset = result.reset || result.lastSeq < cursor.current.since;
+    if (reset) {
       setLiveByThread({});
       callbacks.current.onExternalActivity?.(null);
       cursor.current = { since: 0 };
       localActivity.current = {};
+      callbacks.current.onReset?.();
+    }
+    for (const [threadId, turnId] of Object.entries(result.activeTurns ?? {})) {
+      applyEvent({ method: 'turn/started', params: { threadId, turn: { id: turnId } } }, true);
     }
     const events = (result.events ?? []).filter(event => event.seq === undefined || event.seq > cursor.current.since);
     cursor.current = { since: result.lastSeq ?? cursor.current.since, streamId: result.streamId ?? cursor.current.streamId };
@@ -164,6 +171,12 @@ export function useEvents({ client, sharedEvents, connected, pushNotice, setLive
         if ((recovering && !result.reset || event.at >= subscribedAt) && event.params?.readState?.revision) {
           callbacks.current.onReadState?.(event.params.threadId, event.params.readState);
         }
+      } else if (event.method === 'thread/name/updated' || event.method === 'thread/preview/updated') {
+        if (!event.params?.threadId || !(recovering || event.at >= subscribedAt)) continue;
+        const preview = event.method === 'thread/preview/updated';
+        const title = preview ? event.params.title : event.params.threadName;
+        if (typeof title === 'string' && title.trim()) callbacks.current.onTitleChanged?.(event.params.threadId, title.trim(), preview);
+        else if (!preview) titleCleared = true;
       } else applyEvent(event);
     }
     if (result.pendingApprovals) setApprovals(result.pendingApprovals);
@@ -178,9 +191,9 @@ export function useEvents({ client, sharedEvents, connected, pushNotice, setLive
       callbacks.current.onHealth?.(result.health);
     }
     const created = events.some(event => event.method === 'thread/created' && (recovering || event.at >= subscribedAt));
-    if (created || localTurnFinished || recovering && result.reset || events.some(event => event.at >= subscribedAt &&
+    if (created || titleCleared || localTurnFinished || recovering && reset || events.some(event => event.at >= subscribedAt &&
       (event.method === 'turn/completed' || event.method === 'observer/activity' && event.params?.completed))) {
-      void callbacks.current.onListChanged?.({ afterPending: created });
+      void callbacks.current.onListChanged?.({ afterPending: created || titleCleared });
     }
   }, [applyEvent, setApprovals, setLiveByThread, setPresence, setLocalActivity]);
 

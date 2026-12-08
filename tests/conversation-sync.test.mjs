@@ -5,6 +5,7 @@ import { JSDOM } from 'jsdom';
 import { useConversationSync } from '../client/hooks/use-conversation-sync.js';
 import { useEvents } from '../client/hooks/use-events.js';
 import { useSharedThread } from '../client/hooks/use-shared-thread.js';
+import { mergeLiveItems } from '../client/helpers.js';
 
 async function mount(t) {
   const env = new JSDOM('<div id="root"></div>', { pretendToBeVisual: true });
@@ -64,6 +65,48 @@ test('queued turns coalesce their history refresh without aborting the current s
   await act(async () => requests[1].resolve({ revision: 'second' }));
   assert.deepEqual(snapshots, ['first', 'second']);
   assert.equal(requests.length, 2);
+});
+
+test('a lightweight baseline resumes an active turn and a cursor reset refreshes the open chat', async t => {
+  const root = await mount(t);
+  const requests = [];
+  let publish, live, approvals;
+  const client = {
+    sync: async params => { requests.push(params); return { revision: 'saved-turns' }; },
+    eventsStream: (_cursor, callback, signal) => {
+      publish = callback;
+      return new Promise(resolve => signal.addEventListener('abort', resolve, { once: true }));
+    },
+  };
+  function Harness() {
+    const [liveByThread, setLiveByThread] = React.useState({});
+    const [, setPresence] = React.useState({});
+    const [pending, setApprovals] = React.useState([]);
+    const [recoveryRevision, setRecoveryRevision] = React.useState(0);
+    const pushNotice = React.useCallback(() => {}, []);
+    useEvents({ client, connected: true, pushNotice, setLiveByThread, setPresence, setApprovals,
+      onReset: () => setRecoveryRevision(n => n + 1) });
+    live = liveByThread.chat;
+    approvals = pending;
+    useConversationSync({ client, threadId: 'chat', enabled: true, owned: true, eventDriven: true, recoveryRevision,
+      onSnapshot() {} });
+    return null;
+  }
+  const emit = batch => act(async () => publish({ streamId: 'fixture', ...batch }));
+  await act(async () => root.render(React.createElement(Harness)));
+  await emit({ events: [], lastSeq: 100, activeTurns: { chat: 'active' }, pendingApprovals: [{ requestId: 'ask' }] });
+  assert.equal(live.turnId, 'active');
+  assert.deepEqual(approvals, [{ requestId: 'ask' }]);
+  const delta = { seq: 101, method: 'item/agentMessage/delta', params: { threadId: 'chat', itemId: 'new', delta: 'streamed' } };
+  await emit({ events: [delta], lastSeq: 101 });
+  await emit({ events: [delta], lastSeq: 101 });
+  assert.deepEqual(mergeLiveItems(live, [{ id: 'old', type: 'agentMessage', text: 'saved' }]).map(item => item.text), ['saved', 'streamed']);
+  await emit({ events: [], lastSeq: 600, reset: true, activeTurns: { chat: 'current' }, pendingApprovals: [] });
+  assert.equal(live.turnId, 'current');
+  assert.deepEqual(live.deltas, {});
+  assert.deepEqual(approvals, []);
+  assert.equal(requests.length, 2);
+  assert.equal(requests[1].revision, undefined);
 });
 
 test('readonly thread ignores stale snapshots during catch-up and accepts its baseline again after loss', async t => {

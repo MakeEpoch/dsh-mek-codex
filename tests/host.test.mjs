@@ -157,11 +157,15 @@ test('native read state is listed and marked against the revision the viewer saw
 });
 test('initial and reset event cursors recover approvals and current ownership', async t => {
   const { handlers, approvals, hub } = setup(t);
+  hub.push('item/completed', { threadId: 'old', item: { type: 'commandExecution', aggregatedOutput: 'old output '.repeat(100_000) } });
   hub.push('turn/started', { threadId: 't1', turn: { id: 'turn-1' } });
   approvals.handleServerRequest(1, method, { ...approval, availableDecisions: ['decline'] });
   for (const since of [0, 99999]) {
-    const result = await handlers.events({ since, timeoutMs: 0 });
-    assert.ok(result.events.length >= 2);
+    const result = await handlers.events({ since, timeoutMs: 30_000 });
+    assert.deepEqual(result.events, []);
+    assert.equal(result.lastSeq, hub.lastSeq);
+    assert.equal(result.reset, since !== 0);
+    assert.deepEqual(result.activeTurns, { t1: 'turn-1' });
     assert.equal(result.pendingApprovals.length, 1);
     assert.equal(result.pendingApprovals[0].transportId, undefined);
     assert.equal(result.presence.t1.owned, true);
@@ -194,8 +198,8 @@ test('new and legacy RPC routes reject inherited methods and dispose cleanly', a
   assert.equal(routes.size, 0);
 });
 
-test('a new chat has empty history and stays in the list until Codex indexes it', async t => {
-  const { handlers, runtime } = setup(t);
+test('a new chat has empty history and keeps its title before Codex indexes it', async t => {
+  const { handlers, runtime, hub } = setup(t);
   const thread = { id: 'new', cwd: '/example/project', projectId: 'project-a' };
   let started = false, indexed = false;
   runtime.request = async (method, params) => {
@@ -208,6 +212,7 @@ test('a new chat has empty history and stays in the list until Codex indexes it'
       started = true;
       return { turn: { id: 'first' } };
     }
+    if (method === 'thread/name/set') return {};
     assert.equal(method, 'thread/turns/list');
     if (indexed) return { data: [{ id: 'first' }] };
     if (started) throw Object.assign(new Error('list_turns is not supported yet'), { code: -32601 });
@@ -220,7 +225,13 @@ test('a new chat has empty history and stays in the list until Codex indexes it'
   await assert.rejects(handlers.turns({ threadId: thread.id, cursor: 'invalid' }), { code: -32600 });
   assert.equal((await handlers.send({ threadId: thread.id, text: 'First message' })).turnId, 'first');
   assert.deepEqual((await handlers.turns({ threadId: thread.id })).turns, []);
+  assert.equal((await handlers.list({})).data[0].title, 'First message');
+  assert.deepEqual(hub.eventsSince(0, thread.id).find(event => event.method === 'thread/preview/updated')?.params,
+    { threadId: thread.id, title: 'First message' });
+  await handlers.rename({ threadId: thread.id, name: 'Changed title' });
+  assert.equal((await handlers.list({})).data[0].title, 'Changed title');
   indexed = true;
+  thread.name = 'Changed title';
   assert.deepEqual((await handlers.turns({ threadId: thread.id })).turns, [{ id: 'first' }]);
   assert.equal((await handlers.list({})).data[0].unlisted, undefined);
 });
@@ -230,7 +241,7 @@ test('event replay after release cannot restore obsolete ownership', async t => 
   hub.push('turn/started', { threadId: 't1', turn: { id: 'old' } });
   runtime.owns.clear();
   hub.turnState.clear();
-  const result = await handlers.events({ since: 0, timeoutMs: 0 });
+  const result = await handlers.events({ since: 0, streamId: hub.streamId, timeoutMs: 0 });
   assert.equal(result.events.length, 1);
   assert.equal(result.presence.t1.owned, false);
   assert.equal(result.presence.t1.running, false);

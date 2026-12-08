@@ -63,7 +63,7 @@ export function apply(ctx, config = {}) {
   const eventStream = createEventStream(hub, eventBatch, localActivity.subscribe);
   const stopActivity = observer.subscribe((method, params) => {
     if (method === 'observer/disconnected') hub.push('observer/disconnected');
-    else if (method === 'thread/readState/changed') hub.push(method, params);
+    else if (method === 'thread/readState/changed' || method === 'thread/name/updated') hub.push(method, params);
     else if (params?.threadId && ['thread/status/changed', 'turn/started', 'turn/completed'].includes(method)) {
       const running = method === 'thread/status/changed' ? params.status?.type === 'active' : method === 'turn/started';
       hub.push('observer/activity', { threadId: params.threadId, running, completed: method === 'turn/completed' });

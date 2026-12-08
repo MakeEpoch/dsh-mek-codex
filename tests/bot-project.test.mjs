@@ -54,11 +54,12 @@ test('Bot creation uses the current registered root and keeps its native project
   const { fixture, starts, handlers, service } = await setup(t);
   fixture.listProjects = () => ({ data: [otherProject] });
   assert.deepEqual((await handlers.list({})).navigation.projects.map(item => item.id), [otherProject.id]);
+  const { lastSeq, streamId } = await handlers.events({ since: 0, timeoutMs: 0 });
   // A project added since the last sidebar request can already receive new chats.
   fixture.listProjects = () => ({ data: [project, otherProject] });
   const created = await service.create({ cwd: `${cwd}/` });
   assert.deepEqual(starts, [{ cwd: `${cwd}/`, ephemeral: false, projectId: project.id }]);
-  const notified = (await handlers.events({ since: 0, timeoutMs: 0 })).events.filter(event => event.method === 'thread/created');
+  const notified = (await handlers.events({ since: lastSeq, streamId, timeoutMs: 0 })).events.filter(event => event.method === 'thread/created');
   assert.deepEqual(notified.map(event => event.params.threadId), [created.threadId]);
 
   const initial = await handlers.list({ limit: 2 });

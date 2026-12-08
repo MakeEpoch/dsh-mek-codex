@@ -43,7 +43,7 @@ MakeEpoch 的 DSH Codex 集成插件。在 DSH 中浏览 Codex 会话、查看�
 从 [Releases](https://github.com/MakeEpoch/dsh-mek-codex/releases) 下载发行包，然后执行：
 
 ```sh
-dsh plugin --profile web add -w ./dsh-mek-events-0.1.1.tgz ./dsh-mek-codex-0.2.12.tgz --ignore-scripts
+dsh plugin --profile web add -w ./dsh-mek-events-0.1.1.tgz ./dsh-mek-codex-0.2.14.tgz --ignore-scripts
 ```
 
 `dsh-mek-events` 安装包从 [DSH 插件生态发行页](https://github.com/MakeEpoch/dsh-plugins/releases) 获取。也可在仓库内构建 Codex 安装包：
@@ -62,7 +62,7 @@ npm pack
 
 ```sh
 dsh plugin --profile web remove dsh-codex-panel
-dsh plugin --profile web add -w ./dsh-mek-codex-0.2.12.tgz --ignore-scripts
+dsh plugin --profile web add -w ./dsh-mek-codex-0.2.14.tgz --ignore-scripts
 ```
 
 新版保留 `codex-panel` 配置行和面板 ID，继续使用 `$DSH_HOME/codex-panel/state.json`（未设 DSH_HOME 时为 `~/.dsh/codex-panel/state.json`），并兼容旧 RPC 路径。自定义的 `stateDir`、`codexBin` 配置应原样保留。
@@ -112,6 +112,8 @@ Host 不依赖浏览器模块；Client 不访问文件系统或直接启动 Code
 返回 `{"type":"server-response","rpcId":"1","result":{"ok":true,"value":{}}}`；错误放在 `result.error`，包含 `code` 和 `message`。
 
 业务方法包括 `health`、`restart`、`release.all`、`list`、`turns`、`read`、`start`、`rename`、`thread.pin`、`archive`、`unarchive`、`remove`、`project.sidebar.update`、`resume`、`release`、`send`、`steer`、`interrupt`、`queue.add`、`queue.list`、`settings`、`models`、`events`、`presence`、`reconcile`、`approval.decide`、`upload.image`。契约实现见 `host/index.js` 和 `host/handlers.js`。
+
+`events` 首次请求用 `since: 0`，返回运行状态、活动轮次、待处理审批和 `lastSeq`、`streamId`。重连时用这两个游标字段补齐事件。游标失效或缺口超过 512 条或 256 KiB 时返回 `reset: true` 和当前快照，由客户端刷新已打开的聊天。
 
 同一 Web profile 启用 `dsh-mek-events` 时，Codex 面板订阅 `codex.events`，与 Bot、WechatPad 共用 `/api/mek/events`。回复增量、审批和运行状态走该主题，首次订阅和重连按事件游标补读。
 

@@ -1,4 +1,4 @@
-import { EVENT_BUFFER_PER_THREAD } from './constants.js';
+import { EVENT_BUFFER_PER_THREAD, MAX_EVENT_REPLAY_BYTES, MAX_EVENT_REPLAY_COUNT } from './constants.js';
 import { randomUUID } from 'node:crypto';
 import { withoutGeneratedImageResult, withoutGeneratedImageResults } from './turn-items.js';
 
@@ -65,6 +65,30 @@ export class EventHub {
       for (const event of buffer) if (event.seq > since) out.push(event);
     }
     return out.sort((a, b) => a.seq - b.seq);
+  }
+
+  recover(since, streamId, threadId) {
+    const valid = Number.isSafeInteger(since) && since >= 0;
+    const initial = !streamId && (!valid || since === 0);
+    const reset = !initial && (!valid || streamId && streamId !== this.streamId || since > this.seq || since < this.evictedThrough);
+    if (initial || reset) return { events: [], reset: Boolean(reset), baseline: true };
+    if (since === this.seq) return { events: [], reset: false, baseline: false };
+
+    let bytes = 2;
+    const events = [];
+    for (const [key, buffer] of this.buffers) {
+      if (threadId && key !== threadId && key !== '(global)') continue;
+      for (let index = buffer.length - 1; index >= 0; index--) {
+        const event = buffer[index];
+        if (event.seq <= since) break;
+        bytes += Buffer.byteLength(JSON.stringify(event)) + 1;
+        if (bytes > MAX_EVENT_REPLAY_BYTES || events.length >= MAX_EVENT_REPLAY_COUNT) {
+          return { events: [], reset: true, baseline: true };
+        }
+        events.push(event);
+      }
+    }
+    return { events: events.sort((a, b) => a.seq - b.seq), reset: false, baseline: false };
   }
 
   waitForEvent(timeoutMs) {

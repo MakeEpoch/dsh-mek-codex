@@ -36,9 +36,6 @@ export function createEventStream(hub, eventBatch, subscribeActivity) {
     const query = new URL(request.url).searchParams;
     const since = Number(query.get('since'));
     const streamId = query.get('streamId');
-    const reset = Boolean(streamId && streamId !== hub.streamId) || since > hub.lastSeq
-      || (since > 0 && since < hub.evictedThrough);
-    const cursor = !reset && Number.isSafeInteger(since) && since >= 0 ? since : 0;
     let controller, unsubscribe, stopActivity, timer, closed = false;
     const close = () => {
       if (closed) return;
@@ -62,7 +59,8 @@ export function createEventStream(hub, eventBatch, subscribeActivity) {
         if (request.signal.aborted) { close(); return; }
         connections.add(close);
         request.signal.addEventListener('abort', close, { once: true });
-        send({ ...eventBatch(hub.eventsSince(cursor), true), reset });
+        const { events, reset, baseline } = hub.recover(since, streamId);
+        send({ ...eventBatch(events, true, baseline), reset });
         if (!closed) {
           unsubscribe = subscribeEventBatches(hub, eventBatch, send);
           stopActivity = subscribeActivity?.();
