@@ -68,9 +68,11 @@ test('shared history keeps full replies and cursors when generated images exceed
   const hub = new EventHub();
   const feed = createThreadFeed(createThreadSync(runtime, hub).read, hub);
   t.after(() => feed.close());
-  const snapshot = await new Promise((resolve, reject) => feed.follow('t', {
-    snapshot: (_event, value) => resolve(value), emit: (_event, error) => reject(new Error(error.message)),
-  }));
+  let timeout;
+  const snapshot = await new Promise((resolve, reject) => {
+    timeout = setTimeout(() => reject(new Error('Timed out waiting for the thread snapshot')), 3000);
+    feed.follow('t', { snapshot: (_event, value) => resolve(value), emit: (_event, error) => reject(new Error(error.message)) });
+  }).finally(() => clearTimeout(timeout));
   assert.deepEqual(queries, ['full']);
   assert.equal(snapshot.nextCursor, 'older-page');
   assert.deepEqual(snapshot.turnIds, ['large', 'older']);
