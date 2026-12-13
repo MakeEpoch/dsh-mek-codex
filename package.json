@@ -1,6 +1,6 @@
 {
   "name": "dsh-mek-codex",
-  "version": "0.2.14",
+  "version": "0.2.15",
   "description": "MakeEpoch Codex integration for DSH: conversations, streaming and approvals",
   "type": "module",
   "main": "./host/index.js",
@@ -22,7 +22,8 @@
     "THIRD_PARTY_NOTICES.md"
   ],
   "engines": {
-    "node": "^22.19.0 || >=24.0.0"
+    "node": "^22.19.0 || >=24.0.0",
+    "dsh": ">=0.2.1-rc.2 <0.4.0-0"
   },
   "dsh": {
     "bundle": {
@@ -36,9 +37,6 @@
         "@deepseek-ai/dsh-client-ui-layout",
         "@deepseek-ai/dsh-client-ui-sidebar"
       ]
-    },
-    "engines": {
-      "dsh": ">=0.2.1-rc.2 <0.3.0"
     }
   },
   "license": "MIT",
