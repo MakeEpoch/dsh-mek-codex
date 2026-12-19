@@ -71,6 +71,20 @@ test('existing acknowledged records reconcile without guessing completion or cha
   assert.equal(store.get('t1').resumeSafe, false);
 });
 
+test('resuming a chat rechecks a stale acknowledged terminal turn before restoring the writer', async t => {
+  const { store, runtime, handlers } = setup(t);
+  store.set('t1', { resumeSafe: false, lastTurnId: 'current' });
+  runtime.request = async (method) => {
+    if (method === 'thread/resume') return { thread: { id: 't1', cwd: '/example' } };
+    if (method === 'thread/turns/list') return { data: [{ id: 'current', status: 'interrupted' }] };
+    throw new Error(`unexpected ${method}`);
+  };
+  const result = await handlers.resume({ threadId: 't1' });
+  assert.equal(result.presence.resumeSafe, true);
+  assert.equal(result.presence.sendStatus, 'idle');
+  assert.equal(store.get('t1').lastStatus, 'interrupted');
+});
+
 async function renderRoot(t) {
   const env = new JSDOM('<div id="root"></div>', { url: 'http://localhost/' });
   globalThis.window = env.window;

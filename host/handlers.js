@@ -254,6 +254,13 @@ export function createHandlers(runtime, hub, store, approvals, stateDir, navigat
       if (result?.thread?.id !== threadId) throw badRequest('thread/resume 返回了不同的线程', 'resume-mismatch');
       const settings = threadSettings(result, params.approvalsReviewer ? { approvalsReviewer: params.approvalsReviewer } : {});
       runtime.owns.set(threadId, { resumedAt: Date.now(), cwd: result.thread.cwd, ...settings });
+      // A previous panel instance may have persisted an acknowledged turn as
+      // unsafe before it received the terminal event. Recheck that exact turn
+      // when the chat is resumed so a completed or interrupted chat is writable
+      // again without requiring a manual refresh first.
+      if (store.get(threadId).resumeSafe === false && store.get(threadId).lastTurnId) {
+        try { await reconcile({ threadId }); } catch { /* keep the safety lock when verification is unavailable */ }
+      }
       store.set(threadId, { resumeSafe: store.get(threadId).resumeSafe !== false, owner: 'panel', reopenedAt: Date.now() });
       hub.push('presence/changed', { threadId, presence: presenceOf(threadId) });
       return { thread: mapThread(result.thread), settings, presence: presenceOf(threadId), approvalsReviewer: settings.approvalsReviewer };
