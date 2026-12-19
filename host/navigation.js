@@ -115,7 +115,7 @@ export function classifyThread(thread, snapshot, desktop, nativeSectionsAvailabl
   };
 }
 
-export function createNavigation(runtime, config = {}, projectSidebar) {
+export function createNavigation(runtime, config = {}, projectSidebar, mek) {
   const codexHome = process.env.CODEX_HOME || join(homedir(), '.codex');
   let cached; let expires = 0; let loading;
   async function load() {
@@ -132,13 +132,19 @@ export function createNavigation(runtime, config = {}, projectSidebar) {
       }
       warnings.push('导航目录未全部加载'); return { data, complete: false };
     }
-    const [projects, sections] = await Promise.allSettled([pages('project/list'), pages('threadSection/list')]);
+    const [projects, sections] = await Promise.allSettled([mek ? {data:[],complete:true} : pages('project/list'), pages('threadSection/list')]);
     const nativeProjects = projects.status === 'fulfilled' ? projects.value.data : null;
     const nativeSections = sections.status === 'fulfilled' ? sections.value.data : [];
     if (projects.status === 'rejected' && !desktop.projects.length) warnings.push('项目目录不可用，聊天暂列在最近中');
     const base = { ...mergeNavigation(nativeProjects, nativeSections, desktop), warnings, available: projects.status === 'fulfilled' || desktop.projects.length > 0, source: projects.status === 'fulfilled' ? 'app-server+desktop' : 'desktop' };
     const value = projectSidebar ? projectSidebar.apply(base) : base;
-    const classify = thread => classifyThread(thread, value, desktop, sections.status === 'fulfilled');
+    const classify = thread => {
+      const native = classifyThread(thread, value, desktop, sections.status === 'fulfilled');
+      if (!mek) return native;
+      const projectId = mek.resolve(thread);
+      return { pinned:native.pinned, section:null, projectId, projectMembership:'mek',
+        projectName:projectId ? mek.get(projectId).name : null };
+    };
     let sidebarThreads;
     return {
       value, classify,
@@ -149,7 +155,7 @@ export function createNavigation(runtime, config = {}, projectSidebar) {
         return matches.length === 1 ? matches[0].nativeId : null;
       },
       // Restore explicit sidebar entries independently of the recent-page cursor.
-      sidebarThreads: () => sidebarThreads ??= loadSidebarThreads(nativeSections, desktop, value.projects, classify).finally(() => { sidebarThreads = undefined; }),
+      sidebarThreads: () => sidebarThreads ??= loadSidebarThreads(mek ? nativeSections.filter(section=>section.name===PINNED_SECTION) : nativeSections, desktop, mek ? [] : value.projects, classify).finally(() => { sidebarThreads = undefined; }),
     };
   }
 

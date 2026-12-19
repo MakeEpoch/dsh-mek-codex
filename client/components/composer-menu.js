@@ -55,13 +55,13 @@ export function ApprovalMenu({ reviewer = 'user', reviewerOverride, onChange, di
     running ? h('p', { className: 'cp-composer-menu-note' }, '切换从下一轮生效，当前请求仍按原方式处理。') : null));
 }
 
-export function ModelMenu({ models = [], modelId, modelLabel, effort, onChange, disabled, running }) {
+export function ModelMenu({ serviceTier, models = [], modelId, modelLabel, effort, onChange, disabled, running }) {
   const model = models.find(entry => entry.id === modelId || entry.model === modelId);
   const selectModel = async (entry, close) => {
     if (entry.id === modelId || entry.model === modelId) { close(); return; }
     const efforts = entry.reasoningEfforts ?? [];
     const nextEffort = efforts.includes(effort) ? effort : entry.defaultReasoningEffort ?? efforts[0];
-    if (await onChange?.({ model: entry.model ?? entry.id, ...(nextEffort ? { effort: nextEffort } : {}) }) !== false) close();
+    if (await onChange?.({ model: entry.model ?? entry.id, ...(nextEffort ? { effort: nextEffort } : {}), ...(serviceTier && !entry.serviceTiers?.some(t=>t.id===serviceTier) ? { serviceTier:null } : {}) }) !== false) close();
   };
   return h(ComposerMenu, { label: '模型设置', disabled, buttonClass: 'cp-model-button',
     trigger: h(React.Fragment, null, h('span', { className: 'cp-model-name' }, modelLabel || '默认模型'), effort ? h('span', { className: 'cp-effort-label' }, effortLabel(effort)) : null, h(Icon, { name: 'down', size: 11 })) }, close => h(React.Fragment, null,
@@ -74,5 +74,13 @@ export function ModelMenu({ models = [], modelId, modelLabel, effort, onChange, 
     model?.reasoningEfforts?.length ? h(React.Fragment, null, h('div', { className: 'cp-composer-menu-heading cp-composer-menu-divider' }, '推理档'),
       h('div', { role: 'group', 'aria-label': '推理档', className: 'cp-effort-choices' }, model.reasoningEfforts.map(value => h('button', { type: 'button', key: value, role: 'menuitemradio', 'aria-checked': value === effort, disabled,
         onClick: async () => { if (await onChange?.({ effort: value }) !== false) close(); } }, effortLabel(value))))) : null,
+    model?.serviceTiers?.length ? h('div', {role:'group', 'aria-label':'服务档位'},
+      h('div',{className:'cp-composer-menu-heading cp-composer-menu-divider'},'服务档位'),
+      [{id:null,name:'默认'}, ...model.serviceTiers].map(tier=>h('button',{key:tier.id || 'default',type:'button',role:'menuitemradio',
+        'aria-checked':(serviceTier ?? null)===tier.id,disabled,onClick:async()=>{
+          if (tier.id && tier.id!==serviceTier && !window.confirm('切换到 '+tier.name+'？可能增加额度消耗。')) return;
+          if(await onChange?.({serviceTier:tier.id})!==false)close();
+        }},h('span',{className:'cp-composer-choice'},h('strong',null,tier.name),h('small',null,tier.description)),
+        (serviceTier ?? null)===tier.id && h(Icon,{name:'check',size:15})))) : null,
     running ? h('p', { className: 'cp-composer-menu-note' }, '设置从下一轮生效。') : null));
 }

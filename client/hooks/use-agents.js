@@ -26,6 +26,12 @@ export function useAgents(client, events, connected) {
         .catch((err) => setError(err.message));
   }, [client]);
   useEffect(detect, [detect, connected]);
+  const installing=catalog.some(a=>a.job?.running);
+  useEffect(()=>{
+    if(!installing)return;
+    const timer=setInterval(detect,2500);
+    return ()=>clearInterval(timer);
+  },[installing,detect]);
   useEffect(() => {
     if (!client.call) return;
     void refresh();
@@ -53,20 +59,6 @@ export function useAgents(client, events, connected) {
     });
   }, [client, events, refresh]);
   return { catalog, sessions, error, refresh, detect };
-}
-
-export function mergeProjects(navigation, sessions) {
-  const projects = [...(navigation?.projects ?? [])];
-  for (const row of sessions) {
-    if (!row.projectId || projects.some((p) => p.id === row.projectId)) continue;
-    projects.push({
-      id: row.projectId,
-      name: row.cwd.split('/').filter(Boolean).at(-1) || row.cwd,
-      roots: [row.cwd],
-      local: true,
-    });
-  }
-  return { ...navigation, projects };
 }
 
 export function preferredAgent(project, catalog) {

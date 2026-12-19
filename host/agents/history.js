@@ -1,5 +1,5 @@
 import { createReadStream } from 'node:fs';
-import { readdir, stat } from 'node:fs/promises';
+import { readdir, stat, readFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
@@ -104,6 +104,26 @@ export async function importTurns(spec, cwd, item) {
   try {
     await proc.open();
     return turns;
+  } finally {
+    proc.close();
+  }
+}
+
+export async function directories(spec, cursor) {
+  const home = spec.env?.HOME || homedir();
+  if (spec.id === 'claude') {
+    const root = spec.env?.CLAUDE_CONFIG_DIR || process.env.CLAUDE_CONFIG_DIR;
+    const path = root ? join(root, '.claude.json') : join(home, '.claude.json');
+    const content = await readFile(path, 'utf8').catch((err) => {
+      if (err.code === 'ENOENT') return '{}';
+      throw err;
+    });
+    return { dirs: Object.keys(JSON.parse(content).projects || {}) };
+  }
+  const proc = acp(spec, { cwd: home }, { closed() {} });
+  try {
+    const page = await proc.list(cursor, true);
+    return { dirs: page.sessions.map((s) => s.cwd), cursor: page.nextCursor };
   } finally {
     proc.close();
   }

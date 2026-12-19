@@ -215,3 +215,16 @@ test('cancelling while permission is pending stops the late microphone stream', 
   controller.abort(); resolveStream({ getTracks: () => [{ stop: () => stops++ }] });
   await assert.rejects(pending, { name: 'AbortError' }); assert.equal(stops, 1);
 });
+
+test('Codex plan preserves the active model, reasoning and approval policy and validates service tiers', async t=>{
+  const {handlers,requests,runtime}=host(t);
+  const response=await handlers.settings({threadId:'t1',mode:'plan'});
+  assert.deepEqual(requests[0].params,{threadId:'t1',collaborationMode:{mode:'plan',settings:{model:'example',reasoning_effort:'high',developer_instructions:null}}});
+  assert.equal(response.presence.mode,'plan');
+  assert.equal(response.presence.approvalsReviewer,'user');
+  await assert.rejects(handlers.settings({threadId:'t1',mode:'auto'}));
+  await assert.rejects(handlers.settings({threadId:'t1',serviceTier:'fake'}));
+  runtime.request=async method=>method==='model/list'?{data:[{id:'example',serviceTiers:[{id:'fast'}]}]}:{};
+  assert.equal((await handlers.settings({threadId:'t1',serviceTier:'fast'})).presence.serviceTier,'fast');
+  assert.equal((await handlers.settings({threadId:'t1',serviceTier:null})).presence.serviceTier,null);
+});

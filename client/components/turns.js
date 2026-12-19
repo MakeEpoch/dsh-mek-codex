@@ -27,7 +27,7 @@ function turnItemText(item) {
     case 'fileChange':
       return (item.changes ?? []).map((change) => change.path ?? '').filter(Boolean).join('\n');
     case 'mcpToolCall':
-      return `${item.server ?? ''}/${item.tool ?? ''}`;
+      return item.output || [item.server, item.tool].filter(Boolean).join('/');
     case 'plan':
       return item.text ?? '';
     default:

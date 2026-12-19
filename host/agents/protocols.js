@@ -1,6 +1,7 @@
 import { spawn } from 'node:child_process';
 import { createInterface } from 'node:readline';
 import { randomUUID } from 'node:crypto';
+import { acpControls, checkOption, claudeControls } from './controls.js';
 import { RpcPeer } from '../transport.js';
 
 function processLines(spec, cwd, args, line, closed) {
@@ -40,7 +41,8 @@ export function acp(spec, session, events) {
   let id = session.nativeId;
   let active = false;
   let cancelled = false;
-  let modelKey;
+  let controls = [];
+  const early = [];
   const peer = new RpcPeer((frame) => proc.write({ jsonrpc: '2.0', ...frame }));
   const proc = processLines(
     spec,
@@ -52,30 +54,67 @@ export function acp(spec, session, events) {
       events.closed(err);
     },
   );
-  function options(info) {
-    const option = info.configOptions?.find((o) => o.category === 'model' || o.id === 'model');
-    if (option && Array.isArray(option.options)) {
-      modelKey = option.id;
-      events.models(
-        option.options.flatMap((o) => o.options ?? [o]).map((o) => o.value),
-        option.currentValue,
-      );
-    } else if (info.models)
-      events.models(
-        info.models.availableModels.map((o) => o.modelId),
-        info.models.currentModelId,
-      );
+  async function request(method, params) {
+    try {
+      return await peer.request(method, params);
+    } catch (err) {
+      if (spec.id === 'grok' && /authentication required|please sign in|not logged in/i.test(err.message)) {
+        throw new Error('Grok 需要登录。请在 DSH 所在机器用同一用户运行 grok login，完成后重试。');
+      }
+      if (spec.id === 'agy' && /authentication required|please sign in/i.test(err.message)) {
+        throw new Error('Antigravity CLI 需要登录。请在 DSH 所在机器用同一用户运行 agy login，完成后重试。');
+      }
+      throw err;
+    }
   }
-  peer.onNotification((method, params) => {
-    if (method !== 'session/update' || params.sessionId !== id) return;
+  function options(info) {
+    controls = acpControls(info);
+    events.controls?.(controls);
+  }
+  async function configure(configId, value) {
+    const item = checkOption(controls, configId, value);
+    if (item.current === value) return;
+    const params = { sessionId: id };
+    const result =
+      item.method === 'mode'
+        ? await request('session/set_mode', { ...params, modeId: value })
+        : item.method === 'model'
+          ? await request('session/set_model', { ...params, modelId: value })
+          : await request('session/set_config_option', { ...params, configId, value });
+    if (result?.configOptions) options(result);
+    else if (controls.includes(item)) {
+      item.current = value;
+      events.controls?.(controls);
+    }
+    const applied = controls.find((c) => c.id === configId);
+    if (applied && applied.current !== value) throw new Error('Agent 未确认切换，已显示实际配置，请重试');
+  }
+  function update(params) {
+    if (params.sessionId !== id) return;
     const u = params.update;
-    if (u?.sessionUpdate === 'config_option_update' && events.models) options(u);
+    if (u?.sessionUpdate === 'config_option_update') options(u);
+    if (u?.sessionUpdate === 'current_mode_update') {
+      const mode = controls.find((c) => c.category === 'mode');
+      if (mode) {
+        mode.current = u.currentModeId;
+        events.controls?.(controls);
+      }
+    }
+    if (u?.sessionUpdate === 'available_commands_update') events.commands?.(u.availableCommands);
+    if (u?.sessionUpdate === 'usage_update') events.usage?.(u.used, u.size);
     if (!active) {
       if (u?.content?.type === 'text') events.replay?.(u.sessionUpdate, u.content.text);
       return;
     }
     if (u?.sessionUpdate === 'agent_message_chunk' && u.content?.type === 'text') events.text(u.content.text);
-    if (u?.sessionUpdate === 'tool_call') events.tool(u.title || u.kind);
+    if (u?.sessionUpdate === 'plan') events.plan?.(u.entries);
+    if (u?.sessionUpdate === 'tool_call' || u?.sessionUpdate === 'tool_call_update')
+      events.tool(u.title || u.kind, u.toolCallId, u.status, u.content);
+  }
+  peer.onNotification((method, params) => {
+    if (method !== 'session/update') return;
+    if (id) update(params);
+    else if (early.length < 100) early.push(params);
   });
   peer.onRequest((key, method, params) => {
     if (method !== 'session/request_permission' || params.sessionId !== id || !active)
@@ -91,21 +130,27 @@ export function acp(spec, session, events) {
     );
   });
   return {
-    async list(cursor) {
+    async list(cursor, allDirectories = false) {
       const hello = await peer.request('initialize', { protocolVersion: 1, clientCapabilities: {} });
-      if (!hello.agentCapabilities?.sessionCapabilities?.list || !hello.agentCapabilities?.loadSession)
+      if (
+        !hello.agentCapabilities?.sessionCapabilities?.list ||
+        (!allDirectories && !hello.agentCapabilities?.loadSession)
+      )
         throw new Error('该 ACP 不支持列出并恢复历史');
-      return peer.request('session/list', { cwd: session.cwd, ...(cursor ? { cursor } : {}) });
+      return request('session/list', {
+        ...(allDirectories ? {} : { cwd: session.cwd }),
+        ...(cursor ? { cursor } : {}),
+      });
     },
     async open() {
       const hello = await peer.request('initialize', {
         protocolVersion: 1,
-        clientCapabilities: {},
+        clientCapabilities: { session: { configOptions: { boolean: {} } } },
         clientInfo: { name: 'mek-agents', version: '1' },
       });
       const supports = hello.agentCapabilities?.loadSession;
       if (id && !supports) throw new Error('此 ACP 不支持恢复原会话，请新建聊天');
-      const info = await peer.request(id ? 'session/load' : 'session/new', {
+      const info = await request(id ? 'session/load' : 'session/new', {
         cwd: session.cwd,
         mcpServers: [],
         ...(id ? { sessionId: id } : {}),
@@ -113,21 +158,23 @@ export function acp(spec, session, events) {
       id ||= info.sessionId;
       if (!id) throw new Error('ACP 未返回会话 ID');
       options(info);
-      return { nativeId: id, resumable: Boolean(supports) };
+      for (const params of early.splice(0)) update(params);
+      return {
+        nativeId: id,
+        resumable: Boolean(supports),
+        images: !!hello.agentCapabilities?.promptCapabilities?.image,
+      };
     },
-    async prompt(text, model) {
+    configure,
+    async prompt(text, model, images = []) {
       cancelled = false;
-      if (model) {
-        if (modelKey)
-          await peer.request('session/set_config_option', { sessionId: id, configId: modelKey, value: model });
-        else await peer.request('session/set_model', { sessionId: id, modelId: model });
-      }
+      if (model) await configure(controls.find((c) => c.category === 'model')?.id, model);
       if (cancelled) return 'interrupted';
       active = true;
       try {
         const result = await peer.request(
           'session/prompt',
-          { sessionId: id, prompt: [{ type: 'text', text }] },
+          { sessionId: id, prompt: [...(text ? [{ type: 'text', text }] : []), ...images] },
           86400000,
         );
         if (!['cancelled', 'end_turn'].includes(result.stopReason)) throw new Error('ACP: ' + result.stopReason);
@@ -158,10 +205,12 @@ export function claude(spec, session, events) {
     complete = '';
   return {
     async open() {
-      events.models(spec.models || ['sonnet', 'opus', 'haiku']);
-      return { nativeId: id, resumable: true };
+      events.controls(claudeControls(spec.models, session.choices));
+      return { nativeId: id, resumable: true, images: true };
     },
-    prompt(text, model) {
+    prompt(text, model, images = []) {
+      const selected = session.choices || {};
+      model ||= selected.model;
       return new Promise((resolve, reject) => {
         const args = [
           ...spec.args,
@@ -175,7 +224,8 @@ export function claude(spec, session, events) {
           '--permission-prompt-tool',
           'stdio',
           '--permission-mode',
-          'default',
+          selected.mode || 'default',
+          ...(selected.effort ? ['--effort', selected.effort] : []),
           ...(model ? ['--model', model] : []),
           session.started ? '--resume' : '--session-id',
           id,
@@ -213,7 +263,10 @@ export function claude(spec, session, events) {
                   ),
               );
             }
-            if (m.type === 'system' && m.subtype === 'init') events.started();
+            if (m.type === 'system' && m.subtype === 'init') {
+              events.started();
+              if (Array.isArray(m.slash_commands)) events.commands(m.slash_commands.map((name) => ({ name })));
+            }
             if (m.type === 'stream_event' && m.event?.delta?.type === 'text_delta') {
               streamed = true;
               events.text(m.event.delta.text);
@@ -240,7 +293,18 @@ export function claude(spec, session, events) {
         );
         proc.write({
           type: 'user',
-          message: { role: 'user', content: text },
+          message: {
+            role: 'user',
+            content: images.length
+              ? [
+                  ...images.map(({ data, mimeType }) => ({
+                    type: 'image',
+                    source: { type: 'base64', media_type: mimeType, data },
+                  })),
+                  ...(text ? [{ type: 'text', text }] : []),
+                ]
+              : text,
+          },
           parent_tool_use_id: null,
           session_id: id,
         });

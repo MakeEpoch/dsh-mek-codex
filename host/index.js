@@ -1,3 +1,6 @@
+import { setupInstaller } from './agents/install.js';
+import { createUsage } from './agents/usage.js';
+import { createProjects, installProjects } from './agents/projects.js';
 import { createWorkspaces } from './agents/workspaces.js';
 import { installAgentWeb } from './agents/web.js';
 import { createSessions } from './agents/sessions.js';
@@ -27,14 +30,18 @@ export function apply(ctx, config = {}) {
   const stateDir =
     config.stateDir || join(process.env.DSH_HOME ? process.env.DSH_HOME : join(homedir(), '.dsh'), STATE_DIRECTORY);
   const registry = createRegistry();
-  const codex = createCodexAdapter(ctx, config, stateDir);
+  const projects = createProjects(stateDir);
+  const codex = createCodexAdapter(ctx, config, stateDir, projects);
   registry.register(codex);
-  const sessions = createSessions(registry, stateDir, config);
+  const sessions = createSessions(registry, stateDir, config, projects);
+  projects.sessions = sessions;
   ctx.provide?.('mekCodexBridge', codex.service);
   ctx.provide?.('mekAgentBridge', registry.bridge);
   const { handlers, files, eventStream } = codex;
-  handlers['agents.catalog'] = registry.catalog;
+  setupInstaller(handlers,stateDir,registry,config);
+  handlers['agents.usage']=createUsage(stateDir,config,registry,handlers['rate-limits.read']);
   installAgentWeb(ctx, handlers, registry, sessions);
+  installProjects(ctx, handlers, projects, registry, sessions, codex);
   const spaces = createWorkspaces(
     stateDir,
     (paths) =>
@@ -125,6 +132,7 @@ export function apply(ctx, config = {}) {
         /* route already gone */
       }
       sessions.close();
+      projects.close();
       await registry.close();
     };
   }, 'codex-panel: host');

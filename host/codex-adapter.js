@@ -16,8 +16,7 @@ import { THREAD_TOPIC, topicThreadId } from '../shared/thread-events.js';
 import { createFiles } from './files.js';
 import { createOperationService } from './operation-service.js';
 import { createOperationFollow } from './operation-follow.js';
-import { createProjectSidebar } from './project-sidebar.js';
-export function createCodexAdapter(ctx, config, stateDir) {
+export function createCodexAdapter(ctx, config, stateDir, projects) {
   const hub = new EventHub();
   const store = new StateStore(stateDir);
   const runtime = new CodexRuntime(ctx, { ...config, store, stateDir }, hub);
@@ -27,8 +26,8 @@ export function createCodexAdapter(ctx, config, stateDir) {
 
   const observer = new ReadOnlyObserver(config);
   const localActivity = createLocalActivity(hub);
-  const projectSidebar = createProjectSidebar({ stateDir });
-  const navigation = createNavigation(runtime, config, projectSidebar);
+  const imports = createNavigation(runtime, config);
+  const navigation = createNavigation(runtime, config, undefined, projects);
   const { eventBatch, operations, ...handlers } = createHandlers(
     runtime,
     hub,
@@ -38,13 +37,8 @@ export function createCodexAdapter(ctx, config, stateDir) {
     navigation,
     observer,
     localActivity,
+    projects,
   );
-  handlers['project.sidebar.update'] = async (payload) => {
-    const { value } = await navigation.snapshot();
-    const result = projectSidebar.update(value, payload);
-    navigation.invalidate();
-    return result;
-  };
   const rateLimits = createRateLimits(runtime, hub);
   handlers['rate-limits.read'] = rateLimits.read;
   handlers['rate-limits.reset-cards'] = rateLimits.listResetCards;
@@ -105,12 +99,17 @@ export function createCodexAdapter(ctx, config, stateDir) {
         'codex-panel: shared thread topics',
       );
   });
-  const files = createFiles(runtime, stateDir, config);
+  const files = createFiles(runtime, stateDir, config, (id) => projects?.sessions?.summary(id));
   handlers['file.preview'] = files.preview;
   return {
     id: 'codex',
     name: 'Codex',
     service,
+    async projectCandidates() {
+      const { value } = await imports.snapshot({ fresh:true });
+      if (!value.available) throw new Error('无法读取 Codex 项目');
+      return value.projects.map(({name,roots}) => ({name,roots}));
+    },
     handlers,
     files,
     eventStream,

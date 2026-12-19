@@ -10,14 +10,15 @@ const ALL_THREAD_SOURCES = ['cli', 'vscode', 'exec', 'appServer', 'subAgent', 's
 
 function threadSettings(result, defaults = {}) {
   const settings = { ...defaults, ...result?.settings };
-  for (const key of ['model', 'approvalsReviewer', 'approvalPolicy']) {
+  for (const key of ['model', 'approvalsReviewer', 'approvalPolicy', 'serviceTier']) {
     if (result?.[key] !== undefined) settings[key] = result[key];
   }
+  if (result?.collaborationMode?.mode) settings.mode = result.collaborationMode.mode;
   if (result?.reasoningEffort !== undefined) settings.effort = result.reasoningEffort;
   return settings;
 }
 
-export function createHandlers(runtime, hub, store, approvals, stateDir, navigation, observer, localActivity) {
+export function createHandlers(runtime, hub, store, approvals, stateDir, navigation, observer, localActivity, projects) {
   const sending = new Set();
   const changingProjects = new Set();
   const pinThread = createThreadPin({ runtime, navigation, store });
@@ -43,6 +44,8 @@ export function createHandlers(runtime, hub, store, approvals, stateDir, navigat
       approvalsReviewerOverride: record.approvalsReviewer ?? null,
       model: runtime.owns.get(threadId)?.model ?? null,
       effort: runtime.owns.get(threadId)?.effort ?? null,
+      mode: runtime.owns.get(threadId)?.mode ?? 'default',
+      serviceTier: runtime.owns.get(threadId)?.serviceTier ?? null,
       lastTurnId: record.lastTurnId ?? null,
       lastStatus: record.lastStatus ?? null,
     };
@@ -90,6 +93,7 @@ export function createHandlers(runtime, hub, store, approvals, stateDir, navigat
       });
     }
     const navigationValue = nav && { ...nav.value, pinThreadOrder: [...new Set([...(nav.value.pinThreadOrder ?? []), ...pinIds])] };
+    if (projects) return { data, nextCursor: result?.nextCursor ?? null, rawCount:raw.length, navigation:{ projects:projects.snapshot().projects, sections:projects.snapshot().sections } };
     return { data, nextCursor: result?.nextCursor ?? null, rawCount: raw.length, ...(navigationValue ? { navigation: navigationValue } : {}) };
   }
 
@@ -174,6 +178,7 @@ export function createHandlers(runtime, hub, store, approvals, stateDir, navigat
       description: model.description ?? '',
       isDefault: Boolean(model.isDefault),
       hidden: Boolean(model.hidden),
+      serviceTiers: model.serviceTiers ?? [],
       defaultReasoningEffort: model.defaultReasoningEffort ?? null,
       reasoningEfforts: (model.supportedReasoningEfforts ?? [])
         .map((effort) => (typeof effort === 'string' ? effort : effort?.reasoningEffort ?? effort?.effort ?? null))
@@ -189,6 +194,21 @@ export function createHandlers(runtime, hub, store, approvals, stateDir, navigat
     if (payload.model) params.model = String(payload.model);
     if (payload.effort) params.effort = String(payload.effort);
     if (payload.summary) params.summary = String(payload.summary);
+    const current = runtime.owns.get(params.threadId);
+    if (payload.mode !== undefined) {
+      if (!['default', 'plan'].includes(payload.mode) || !current?.model) throw badRequest('无效的协作模式或缺少当前模型');
+      params.collaborationMode = { mode: payload.mode, settings: {
+        model: params.model || current.model, reasoning_effort: params.effort || current.effort || null, developer_instructions: null,
+      } };
+    }
+    if (payload.serviceTier !== undefined) {
+      if (payload.serviceTier !== null) {
+        const { data } = await listModels({});
+        const model = data.find(entry => [entry.id, entry.model].includes(params.model || current?.model));
+        if (!model?.serviceTiers.some(tier => tier.id === payload.serviceTier)) throw badRequest('当前模型不支持该服务档位');
+      }
+      params.serviceTier = payload.serviceTier;
+    }
     const reviewer = payload.approvalsReviewer;
     if (reviewer !== undefined) {
       if (!['default', 'user', 'auto_review'].includes(reviewer)) throw badRequest('无效的审批方式');
@@ -201,7 +221,8 @@ export function createHandlers(runtime, hub, store, approvals, stateDir, navigat
       if (approvals.snapshot().some(request => request.threadId === params.threadId)) throw badRequest('请先处理当前待审批请求，再切换审批方式', 'approval-pending');
     }
     await runtime.request('thread/settings/update', params, 60_000);
-    const { threadId, ...settings } = params;
+    const { threadId, collaborationMode, ...settings } = params;
+    if (collaborationMode) settings.mode = collaborationMode.mode;
     if (reviewer !== undefined) store.set(threadId, { approvalsReviewer: reviewer === 'default' ? null : reviewer });
     runtime.owns.set(threadId, { ...runtime.owns.get(threadId), ...settings });
     hub.push('presence/changed', { threadId, presence: presenceOf(threadId) });
@@ -218,7 +239,18 @@ export function createHandlers(runtime, hub, store, approvals, stateDir, navigat
     if (payload.sandbox) params.sandbox = payload.sandbox;
     if (payload.model) params.model = payload.model;
     try {
-      const result = await runtime.request('thread/resume', params, 60_000);
+      let result;
+      try {
+        result = await runtime.request('thread/resume', params, 60_000);
+      } catch (error) {
+        // VS Code supplies this named profile at launch. A standalone server
+        // cannot reconstruct its writable roots, so require approval for writes.
+        if (params.sandbox || error?.code !== -32600 ||
+            !error.message?.includes('Could not load saved permission profile `vscode-workspace`')) throw error;
+        result = await runtime.request('thread/resume', {
+          ...params, sandbox: 'read-only', approvalPolicy: params.approvalPolicy ?? 'on-request',
+        }, 60_000);
+      }
       if (result?.thread?.id !== threadId) throw badRequest('thread/resume 返回了不同的线程', 'resume-mismatch');
       const settings = threadSettings(result, params.approvalsReviewer ? { approvalsReviewer: params.approvalsReviewer } : {});
       runtime.owns.set(threadId, { resumedAt: Date.now(), cwd: result.thread.cwd, ...settings });
@@ -500,14 +532,33 @@ export function createHandlers(runtime, hub, store, approvals, stateDir, navigat
   }
 
   async function archiveProjectChats(payload) {
+    if (projects) {
+      const project = projects.get(payload.projectId);
+      const connected = runtime.snapshot().status === 'connected';
+      const threads = connected ? (await collectArchiveCandidates({})).filter(thread => projects.resolve(thread) === project.id) : [];
+      const result = await archiveCandidates(project, threads);
+      if (!connected) result.failed.push({message:'Codex 未连接，未处理其聊天'});
+      for (const row of projects.sessions.list()) {
+        if (row.archived || projects.resolve(row)!==project.id) continue;
+        if (row.running || row.status==='unknown') { result.skippedRunning++; continue; }
+        try { projects.sessions.update({threadId:row.id,agentId:row.agentId,action:'archive',value:true}); result.archived++; }
+        catch (err) { result.failed.push({threadId:row.id,message:err.message}); }
+      }
+      return result;
+    }
     return changeProject(payload, async project => {
       // Gather the entire snapshot before modifying it so cursors remain valid.
       const threads = await collectArchiveCandidates({ projectId: project.nativeId });
+      return archiveCandidates(project, threads);
+    });
+  }
+
+  async function archiveCandidates(project, threads) {
       const result = { projectId: project.id, archived: 0, skippedRunning: 0, failed: [] };
       for (const { id } of threads) {
         try {
           const { thread } = await runtime.request('thread/read', { threadId: id, includeTurns: false });
-          if (thread?.projectId !== project.nativeId) throw badRequest('聊天已移出该项目', 'project-changed');
+          if (projects ? projects.resolve(thread) !== project.id : thread?.projectId !== project.nativeId) throw badRequest('聊天已移出该项目', 'project-changed');
           let running = await runningForArchive(thread);
           if (!running) {
             // Native archive also archives spawned descendants, even when they are outside the sidebar.
@@ -525,9 +576,8 @@ export function createHandlers(runtime, hub, store, approvals, stateDir, navigat
           result.failed.push({ threadId: id, code: String(error?.code ?? 'archive-failed'), message: String(error?.message ?? error) });
         }
       }
-      if (result.archived) navigation.invalidate?.();
+      if (result.archived) navigation?.invalidate?.();
       return result;
-    });
   }
 
   /* ---- lifecycle: create / rename / archive / unarchive / delete ---- */
@@ -536,7 +586,9 @@ export function createHandlers(runtime, hub, store, approvals, stateDir, navigat
     const cwd = String(payload?.cwd ?? '').trim();
     if (!cwd || !isAbsolute(cwd)) throw badRequest('工作目录 cwd 必须是绝对路径');
     const params = { cwd, ephemeral: false };
-    if (payload.projectId) {
+    if (projects) {
+      if (payload.projectId) projects.get(payload.projectId);
+    } else if (payload.projectId) {
       const snapshot = await navigation?.snapshot();
       const project = snapshot?.value.projects.find(project => project.id === payload.projectId && project.nativeId);
       if (!project) throw badRequest('项目不存在或当前 Codex 版本不支持此项目', 'unknown-project');
@@ -552,6 +604,9 @@ export function createHandlers(runtime, hub, store, approvals, stateDir, navigat
     const result = await runtime.request('thread/start', params, 60_000);
     const threadId = result?.thread?.id;
     if (!threadId) throw badRequest('thread/start 未返回线程');
+    if (projects && payload.projectId && projects.snapshot().projects.some(p=>p.id===payload.projectId)) {
+      projects.assign({threadId,projectId:payload.projectId});
+    }
     const settings = threadSettings(result);
     runtime.owns.set(threadId, { resumedAt: Date.now(), cwd: result.thread.cwd ?? cwd, ...settings, newThread: result.thread });
     store.set(threadId, { resumeSafe: true, owner: 'panel', createdByPanel: true });

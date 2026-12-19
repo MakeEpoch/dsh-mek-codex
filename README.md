@@ -1,6 +1,6 @@
 # MEK Agents · dsh-mek-codex
 
-DSH 多 Agent 编程工作台。统一管理 Codex、Claude Code、OpenCode、Gemini CLI、Pi 和自定义 ACP 会话，支持接力、主 Bot 派工和独立 Git 工作空间。见 [多 Agent 使用及配置](docs/agents.md)。
+DSH 多 Agent 编程工作台。统一管理 Codex、Claude Code、Grok、Antigravity (agy)、OpenCode、Gemini CLI、Pi 和自定义 ACP 会话，支持接力、主 Bot 派工和独立 Git 工作空间。见 [多 Agent 使用及配置](docs/agents.md)。
 
 Codex 会话通过本机 `codex app-server` 读取和操作，继续使用 Codex 自己的存储。浏览器代码由 DSH 加载并复用 DSH 的 React。
 
@@ -24,13 +24,14 @@ Codex 会话通过本机 `codex app-server` 读取和操作，继续使用 Codex
 
 ## Codex 原生功能
 
-- 原生注册项目、置顶和自定义分区导航；项目多根目录与历史明确聊天归属兼容。
+- 使用独立 MEK 项目、置顶、多根目录和自定义分区；可按需从指定 Agent 导入。项目间可共用目录，只有名称和完整目录集合都相同才视为重复。
 - 项目折叠与逐步展开、标题搜索、来源与归档筛选、分页和虚拟滚动；其他聊天独立收纳。
 - 列表优先显示本地缓存，再后台更新；更新期间保持列表和选中项，失败时可重试。
 - 默认只读预览；点击「进入会话」后才接入线程并显示输入框。
 - 居中对话阅读区、安全 Markdown、命令分组折叠；思考摘要仅在输出时显示，结束后移除。
 - 底部协作输入框、图片选择和粘贴、插话、排队、中断及模型／推理档菜单。
 - 可选“请求批准 / 帮我批准”；复用 DSH 语音输入，转写后填入草稿，由用户确认发送。
+- 按 Agent 能力提供模型、思考强度、模式、图片、语音输入、排队、斜杠命令和上下文用量。详见[输入区能力表](docs/agents.md#会话输入区)。
 - 切换聊天保留本次页面会话的草稿；窄屏使用项目导航抽屉。
 - 新建、重命名、归档、取消归档、删除会话。
 - 默认由用户处理命令与文件修改审批；选择“帮我批准”后由 Codex 自动审核，交互请求超时和连接关闭时仍安全拒绝。
@@ -43,7 +44,7 @@ Codex 会话通过本机 `codex app-server` 读取和操作，继续使用 Codex
 从 [Releases](https://github.com/MakeEpoch/dsh-mek-codex/releases) 下载发行包，然后执行：
 
 ```sh
-dsh plugin --profile web add -w ./dsh-mek-events-0.1.1.tgz ./dsh-mek-codex-0.3.0.tgz --ignore-scripts
+dsh plugin --profile web add -w ./dsh-mek-events-0.1.1.tgz ./dsh-mek-codex-0.3.3.tgz --ignore-scripts
 ```
 
 `dsh-mek-events` 安装包从 [DSH 插件生态发行页](https://github.com/MakeEpoch/dsh-plugins/releases) 获取。也可在仓库内构建 Codex 安装包：
@@ -62,7 +63,7 @@ npm pack
 
 ```sh
 dsh plugin --profile web remove dsh-codex-panel
-dsh plugin --profile web add -w ./dsh-mek-codex-0.3.0.tgz --ignore-scripts
+dsh plugin --profile web add -w ./dsh-mek-codex-0.3.3.tgz --ignore-scripts
 ```
 
 新版保留 `codex-panel` 配置行和面板 ID，继续使用 `$DSH_HOME/codex-panel/state.json`（未设 DSH_HOME 时为 `~/.dsh/codex-panel/state.json`），并兼容旧 RPC 路径。自定义的 `stateDir`、`codexBin` 配置应原样保留。
@@ -123,13 +124,15 @@ Host 不依赖浏览器模块；Client 不访问文件系统或直接启动 Code
 
 同一 profile 的 MEK Bot 可以通过 [Codex 会话操作服务](docs/operation-service.md) 发现并调用 Codex 操作。
 
-项目与聊天导航优先只读本机 `CODEX_HOME`（默认 `~/.codex`）中 `.codex-global-state.sqlite` 的导航字段，并兼容旧版 `.codex-global-state.json`。可用 `globalStateFile` 指定 JSON 文件。
+MEK 项目保存在插件状态目录的 `projects.sqlite`，通过 `agents.projects` 同步。只有选择从 Codex 导入才请求其项目目录；Codex 聊天置顶兼容原生导航设置。
 
 聊天行提供置顶和归档快捷操作，归档视图可取消归档。支持原生分区的 Codex 会把置顶聊天放入原生置顶分区，旧版可在当前 DSH profile 内使用置顶。置顶和最近均可折叠，历史分页位于最近分组内。
 
-项目菜单支持置顶、移动分区和复制工作目录。项目的置顶和分区设置保存在当前 DSH profile。原生 Codex 项目也可编辑名称和目录、批量归档聊天或移除项目。批量归档与移除需要确认，归档跳过已核实在运行的聊天。移除项目保留聊天记录和工作目录。
+项目菜单支持置顶、移动分区和复制工作目录。选择「合并到…」可将当前项目并入另一个 MEK 项目：合并目录、迁移已指定归属的聊天，保留目标项目设置，不移动文件或修改 Agent 原项目。
 
-侧栏连接区可查看 Codex 账号额度、重置时间和 Credits。重置卡列表显示到期时间，使用时需要确认。安装共享事件插件时使用 `codex.rate-limits` 主题。
+项目的置顶和分区设置保存在当前 DSH profile。MEK 项目可编辑名称和目录、批量归档聊天或移除项目。批量归档与移除需要确认，归档跳过已核实在运行的聊天。移除项目保留聊天记录和工作目录。
+
+设置支持检测、安装六种内置 Agent、复制 CLI 登录命令和查询额度。侧栏连接区还可查看 Codex 账号额度、重置时间和 Credits。重置卡列表显示到期时间，使用时需要确认。安装共享事件插件时使用 `codex.rate-limits` 主题。
 
 配置项：`codexBin` 指定可执行文件（其次读取 `CODEX_BIN`，默认 `codex`）；`stateDir` 指定状态文件与上传目录。状态目录含草稿文本和图片，应按私人会话数据管理。
 

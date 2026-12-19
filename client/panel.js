@@ -1,7 +1,10 @@
+import {AgentSettings,preference} from './agent-settings.js';
+import { projectFor } from '../shared/projects.js';
+import { ProjectDialog, useProjects } from './projects.js';
 import { NativeHistory } from './native-history.js';
 import { Workspaces } from './workspaces.js';
 import { AgentChat } from './agent-chat.js';
-import { useAgents, mergeProjects, preferredAgent, rememberAgent } from './hooks/use-agents.js';
+import { useAgents, preferredAgent, rememberAgent } from './hooks/use-agents.js';
 import { useEvents } from './hooks/use-events.js';
 import { useActions } from './hooks/use-actions.js';
 import React, { useState, useEffect, useRef, useCallback, useMemo } from 'react';
@@ -77,6 +80,7 @@ export function Panel({ client, sharedEvents }) {
     openNew(projectId);
     setNewCwd(cwd);
     setEngine(agents.catalog.find(a => a.available && a.id !== agentId)?.id || agentId);
+    setIsolate(false);
     const parts = turns.slice(-10).flatMap(t => t.items ?? []).flatMap(item => {
       if (item.type === 'userMessage') return ['任务：' + item.content.filter(c => c.type === 'text').map(c => c.text).join('')];
       if (item.type === 'agentMessage') return ['回复：' + item.text];
@@ -85,14 +89,17 @@ export function Panel({ client, sharedEvents }) {
     setTransfer({ source:{ agentId, id, title }, parts, text:parts.slice(-2).join('\n\n').slice(-30000) });
   }
   const [newError, setNewError] = useState('');
-  const navigation = useMemo(() => mergeProjects(nativeNavigation, agents.sessions), [nativeNavigation, agents.sessions]);
-  const knownCwds = useMemo(() => [...new Set([...nativeDirs, ...agents.sessions.map(s => s.cwd)])], [nativeDirs, agents.sessions]);
+  const projects=useProjects(client,sharedEvents);
+  const [projectDialog,setProjectDialog]=useState(null);
+  const navigation=client.call ? projects.state : nativeNavigation ?? {projects:[]};
+  const projectThread=row=>client.call?{...row,projectId:projectFor(navigation,row),section:null}:row;
+  const knownCwds = useMemo(() => [...new Set([...navigation.projects.flatMap(p=>p.roots||[]), ...nativeDirs, ...agents.sessions.map(s => s.cwd)])], [nativeDirs, agents.sessions,navigation]);
   const selectedAgent = agents.sessions.find(s => s.id === selectedId);
   const canStart = connected || agents.catalog.some(a => a.available);
   const items = useMemo(() => [...nativeItems, ...agents.sessions.filter(s => Boolean(s.archived) === archived &&
     (!cwd || cwd === s.cwd) && s.title.toLowerCase().includes(debouncedQuery.toLowerCase()))]
-    .filter(s => !filter || filter === 'active' || (s.agentId || 'codex') === filter),
-    [nativeItems, agents.sessions, archived, cwd, debouncedQuery, filter]);
+    .map(projectThread).filter(s => !filter || filter === 'active' || (s.agentId || 'codex') === filter),
+    [nativeItems, agents.sessions, archived, cwd, debouncedQuery, filter,navigation]);
 
   async function agentAction(id, action, value, fallback) {
     const row = agents.sessions.find(s => s.id === id);
@@ -110,11 +117,13 @@ export function Panel({ client, sharedEvents }) {
     setBusy(true);
     setNewError('');
     try {
-      const project = navigation.projects.find(p => p.id === newProjectId);
       let directory = newCwd.trim();
+      const projectId = newProjectId || (isolate && client.call ? projectFor(navigation,{cwd:directory}) : '');
+      if (projectId && !navigation.projects.some(p => p.id === projectId)) throw new Error('所选项目已移除，请重新选择');
       if (isolate) {
         const tree = await client.call('workspace.mutate', {action:'create',cwd:directory});
         directory = tree.path;
+        if(projectId)setNewProjectId(projectId);
         setNewCwd(directory);
         setIsolate(false);
       }
@@ -122,16 +131,16 @@ export function Panel({ client, sharedEvents }) {
         if (transfer) saveDraft(id, {text:'接力自 ' + transfer.source.agentId + ' · ' + transfer.source.id + '\n\n' + transfer.text});
       };
       let id;
-      if (engine === 'codex') id = await createThread(directory, project?.nativeId ? newProjectId : '', prepare);
+      if (engine === 'codex') id = await createThread(directory, projectId, prepare);
       else {
-        const result = await client.call('agents.create', {agentId:engine, source:transfer?.source, cwd:directory, projectId:newProjectId || 'local:' + newCwd.trim()});
+        const result = await client.call('agents.create', {agentId:engine, source:transfer?.source, cwd:directory, projectId:projectId || undefined});
         id = result.threadId;
         prepare(id);
         await agents.refresh();
         setSelectedId(id);
       }
       if (!id) return setNewError('创建失败，请检查目录和 Agent 状态');
-      rememberAgent(newProjectId || (engine === 'codex' ? newCwd : 'local:' + newCwd.trim()), engine);
+      if (preference('remember',true)) rememberAgent(projectId || newCwd.trim(), engine);
       closeNew(); setFilter(''); setSource(''); setArchived(false); setCwd(''); setQuery('');
       if (window.innerWidth <= 760) setSidebarOpen(false);
     } catch (err) { setNewError(err.message); }
@@ -207,7 +216,7 @@ export function Panel({ client, sharedEvents }) {
   }, [query]);
 
   const { resume, release, createThread, renameThread, archiveThread, pinThread, deleteThread, sendMessage, steer, interrupt, queueAdd, queueList, reconcile, applySettings, decide, releaseRuntime } = useActions({ client, pushNotice, setBusy, setPresence, setOccupied, setThreadRuntime, refreshList, knownCwds, setSelectedId, runtimeMap, setRuntimeMap, setHealth, setLiveByThread, setApprovals });
-  const selectedThread = selectedAgent ?? items.find(item => item.id === selectedId);
+  const selectedThread = items.find(item => item.id === selectedId) ?? (selectedAgent && projectThread(selectedAgent));
   const onPin = typeof client.pin === 'function' ? pinThread : undefined;
 
   const runningOf = useCallback(thread => {
@@ -248,6 +257,7 @@ export function Panel({ client, sharedEvents }) {
       runningOf,
       occupiedOf: (threadId) => Boolean(occupied[threadId]),
       onSelect: id => { setSelectedId(id); if (window.innerWidth <= 760) setSidebarOpen(false); },
+      onMove: client.call ? thread=>setProjectDialog({thread}) : undefined,
       onNewInProject: projectId => openNew(projectId),
       onPin: (id, value) => agentAction(id, 'pin', value, onPin),
       onArchive: (id, old) => agentAction(id, 'archive', !old, archiveThread),
@@ -264,11 +274,11 @@ export function Panel({ client, sharedEvents }) {
     });
 
   function openNew(projectId) {
-    setTransfer(null); setIsolate(false);
+    setTransfer(null); setIsolate(preference('isolate'));
     const selected = selectedThread;
     const project = navigation?.projects.find(project => project.id === (projectId || selected?.projectId || navigation.selectedProjectId));
     setNewError('');
-    setEngine(preferredAgent(project?.id || selected?.cwd, agents.catalog));
+    setEngine(preferredAgent(preference('remember',true)?project?.id || selected?.cwd:null, agents.catalog));
     setNewProjectId(project?.id || '');
     setNewCwd(project?.roots[0] || (!projectId && selected?.cwd) || ''); setShowNew(true);
   }
@@ -282,7 +292,8 @@ export function Panel({ client, sharedEvents }) {
     h('div', { className: 'cp-main' },
       sidebarOpen ? h('button', { className: 'cp-sidebar-backdrop', 'aria-label': '关闭聊天列表', onClick: () => setSidebarOpen(false) }) : null,
       h('aside', { className: `cp-side${sidebarOpen ? ' open' : ' closed'}`, 'aria-label': '项目与聊天', inert: sidebarOpen ? undefined : '' },
-        h('div', { className: 'cp-sidebar-top' }, h('button', { className:'cp-link', onClick:()=>{agents.detect();setManage(true);}, 'aria-label':'Agent 管理' }, h('strong', null, 'MEK Agents ▾')), h('span', { className: 'cp-spacer' }),
+        h('div', { className: 'cp-sidebar-top' }, h('button', { className:'cp-link', onClick:()=>{agents.detect();setManage("agents");}, 'aria-label':'Agent 管理' }, h('strong', null, 'MEK Agents ▾')), h('span', { className: 'cp-spacer' }),
+          client.call && h('button',{className:'cp-icon-btn','aria-label':'设置',title:'设置',onClick:()=>{agents.detect();setManage('agents');}},h(Icon,{name:'settings',size:16})),
           h('button', { className: 'cp-icon-btn', 'aria-label': '搜索聊天', 'aria-expanded': searchOpen, onClick: () => setSearchOpen(value => !value) }, h(Icon, { name: 'search' })),
           h(DisclosurePopover, { summary: { 'aria-label': '筛选聊天', title: archived ? '正在查看已归档聊天' : '筛选聊天', className: filterActive ? 'active' : '' }, trigger: h(Icon, { name: 'filter', size: 15 }) },
             h('div', { className: 'cp-popover cp-filter-popover' },
@@ -292,12 +303,15 @@ export function Panel({ client, sharedEvents }) {
               h('label', null, '来源', h('select', { className: 'cp-select', value: source, onChange: event => setSource(event.target.value), 'aria-label': '按来源筛选' }, h('option', { value: '' }, '全部来源'), knownSources.map(value => h('option', { key: value, value }, sourceLabel(value))))),
               h('label', null, '归档状态', h('select', { className: 'cp-select', value: archived ? '1' : '0', onChange: event => setArchived(event.target.value === '1'), 'aria-label': '归档状态' }, h('option', { value: '0' }, '未归档'), h('option', { value: '1' }, '已归档')))))),
         h('button', { className: 'cp-new-chat', disabled: !canStart || busy, onClick: () => openNew() }, h(Icon, { name: 'edit', size: 17 }), '新聊天'),
+        client.call && h('button',{className:'cp-link cp-add-project',onClick:()=>setProjectDialog({})},h(Icon,{name:'folder',size:15}),'添加项目 · 新建 / 导入'),
+        projects.error&&h('div',{role:'alert'},projects.error),
         searchOpen ? h('div', { className: 'cp-side-tools' }, h('input', { className: 'cp-search', type: 'search', placeholder: '搜索聊天标题', 'aria-label': '搜索聊天标题', value: query, autoFocus: true, onChange: event => setQuery(event.target.value) })) : null,
         navigation?.warnings?.length ? h('div', { className: 'cp-navigation-warning' }, navigation.warnings.join('；')) : null,
         agents.error ? h('div',{className:'cp-navigation-warning'},agents.error) : null,
         listBody,
         unreadApprovals.length ? h('div', { className: 'cp-other-approvals' }, h('span', null, `${unreadApprovals.length} 项请求等待决定`), ...[...new Set(unreadApprovals.map(request => request.threadId))].map(id => h('button', { key: id, className: 'cp-link', onClick: () => { setSelectedId(id); if (window.innerWidth <= 760) setSidebarOpen(false); } }, agents.sessions.find(item => item.id === id)?.title || items.find(item => item.id === id)?.title || '打开聊天'))) : null,
         h('div', { className: 'cp-sidebar-footer' },
+          client.call && h('button',{className:'cp-link',onClick:()=>setManage('usage'),'aria-label':'全部 Agent 额度'},'额度'),
           typeof client.rateLimits === 'function' ? h(RateLimits, { client, sharedEvents, connected: connected && sidebarOpen, menuName: footerMenu }) : null,
           h(DisclosurePopover, { className: 'cp-connection-menu', name: footerMenu,
             summary: { 'aria-label': '连接与运行时', title: healthError || listError || status.text },
@@ -310,7 +324,7 @@ export function Panel({ client, sharedEvents }) {
             h('button', { onClick: () => void client.restart().then(setHealth).catch(error => pushNotice(error.message)), disabled: busy }, '重新连接'),
             h('button', { className: 'danger', onClick: releaseRuntime, disabled: busy }, '释放运行时'))))),
       selectedAgent ? h(AgentChat, { key:selectedId, client, handoff, workspace, row:selectedAgent, toggle:()=>setSidebarOpen(v=>!v),
-        draft:drafts[selectedId]?.text, save:text=>saveDraft(selectedId,{text}), refresh:agents.refresh }) :
+        draft:drafts[selectedId]?.text, images:drafts[selectedId]?.images, save:(text,images)=>saveDraft(selectedId,{text,images}), refresh:agents.refresh }) :
       h(Conversation, {
         handoff: selectedThread && handoff, workspace, key: selectedId || 'empty', client, threadId: selectedId, connected: selectedId ? connected : canStart, streaming, sharedEvents, onObservation: observeThread, onReadState: updateReadState, globalBusy: busy,
         title: selectedThread?.title, occupied: Boolean(occupied[selectedId]), runtime: selectedId ? runtimeFor(selectedId) : null, live, recoveryRevision,
@@ -324,16 +338,11 @@ export function Panel({ client, sharedEvents }) {
         onPin, pinned: selectedThread?.pinned,
         onArchive: id => archiveThread(id, false), onUnarchive: id => archiveThread(id, true), onDelete: deleteThread,
       })),
-    projectAction ? h(ProjectActions, { ...projectAction, key: projectAction.project.projectId, client, sections: navigation?.sections, onClose: closeProjectAction,
-      onChanged: () => void refreshList({ force: true }), onNotice: pushNotice }) : null,
+    projectDialog && h(ProjectDialog,{...projectDialog,client,catalog:agents.catalog,projects,close:()=>setProjectDialog(null)}),
+    projectAction ? h(ProjectActions, { ...projectAction, key: projectAction.project.projectId, client, projects, sections: navigation?.sections, onClose: closeProjectAction,
+      onChanged: () => { projects.refresh(); void agents.refresh(); void refreshList({ force: true }); }, onNotice: pushNotice }) : null,
     spaces && h(Workspaces,{client,onClose:()=>setSpaces(false),onUse:path=>{setSpaces(false);openNew();setNewCwd(path);setNewProjectId('');}}),
-    manage && h(Dialog,{title:'Agent 管理',onClose:()=>setManage(false)},
-      h('div',{className:'cp-agent-list'},agents.catalog.map(a=>h('div',{key:a.id,className:'cp-agent-options'},
-        h('strong',null,a.name),h('small',null,a.detail),h('span',{className:'cp-spacer'}),
-        h('button',{className:'cp-btn',disabled:!a.available,onClick:()=>{rememberAgent('*',a.id);setManage(false);}},'设为默认')))),
-      h('p',{className:'cp-dialog-hint'},'命令可用不代表已登录。使用宿主上的登录和权限配置。'),
-      h('button',{className:'cp-btn',onClick:workspace},'工作空间'),
-      h('button',{className:'cp-btn',onClick:agents.detect},'重新检测')),
+    manage && h(AgentSettings,{client,agents,initial:manage,workspace,close:()=>setManage(false)}),
     showNew ? h(Dialog, { title: '新聊天', onClose: closeNew }, h('form', { onSubmit:start },
       h('label',null,'Agent',h('select',{className:'cp-select',value:engine,onChange:e=>setEngine(e.target.value),'aria-label':'选择 Agent'},
         ...(agents.catalog.length ? agents.catalog : [{id:'codex',name:'Codex',available:connected}]).map(a=>h('option',{key:a.id,value:a.id,disabled:!a.available},a.name+(a.available?'':' · '+a.detail))))),
@@ -347,13 +356,13 @@ export function Panel({ client, sharedEvents }) {
         h('textarea',{className:'cp-search',style:{height:120,width:'100%',marginTop:8},maxLength:30000,value:transfer.text,onChange:e=>setTransfer({...transfer,text:e.target.value})})),
       engine !== 'codex' && h('small',{className:'cp-dialog-hint'},'沿用该 CLI 的权限设置，只有引擎发起的审批会在这里显示。'),
       newError && h('p',{role:'alert'},newError),
-      h('label', null, '项目', h('select', { className: 'cp-select', 'aria-label': '选择项目', value: newProjectId, onChange: event => { setNewProjectId(event.target.value); const project = navigation?.projects.find(project => project.id === event.target.value); if (project?.roots[0]) { setNewCwd(project.roots[0]); setEngine(preferredAgent(project.id,agents.catalog)); } } },
-        h('option', { value: '' }, engine === 'codex' ? '不归属项目' : '按此工作目录新建项目'), (navigation?.projects ?? []).filter(project => project.nativeId || project.local).map(project => h('option', { key: project.id, value: project.id }, project.name)))),
+      h('label', null, '项目', h('select', { className: 'cp-select', 'aria-label': '选择项目', value: newProjectId, onChange: event => { setNewProjectId(event.target.value); const project = navigation?.projects.find(project => project.id === event.target.value); if (project?.roots[0]) setNewCwd(project.roots[0]); } },
+        h('option', { value: '' }, '按目录自动归类（未匹配则列入最近）'), (navigation?.projects ?? []).filter(project => project.nativeId || project.local).map(project => h('option', { key: project.id, value: project.id }, project.name)))),
       h('label', null, '工作目录', h('input', { className: 'cp-search', placeholder: '/path/to/project', value: newCwd, required: true, pattern: '/.*', list: 'cp-known-projects', onChange: event => setNewCwd(event.target.value) })),
       client.call && h('label',null,'工作空间',h('select',{className:'cp-select','aria-label':'工作空间类型',value:isolate?'isolated':'shared',onChange:e=>setIsolate(e.target.value==='isolated')},
         h('option',{value:'shared'},'当前目录'),h('option',{value:'isolated'},'独立 Worktree · 从 HEAD 创建'))),
       !isolate && [...agents.sessions, ...nativeItems].some(s=>s.cwd===newCwd && runningOf(s)) && h('p',{role:'alert'},'此目录有任务正在执行，并行修改建议使用独立 Worktree。'),
-      engine !== 'codex' && !transfer && !isolate && h(NativeHistory,{key:engine+newCwd,client,agentId:engine,cwd:newCwd,onSelect:async id=>{await agents.refresh();setSelectedId(id);closeNew();if(window.innerWidth<=760)setSidebarOpen(false);}}),
+      engine !== 'codex' && !transfer && !isolate && h(NativeHistory,{key:engine+newCwd,client,agentId:engine,cwd:newCwd,onSelect:async id=>{if(newProjectId)projects.apply(await client.call('project.assign',{threadId:id,projectId:newProjectId}));await agents.refresh();setSelectedId(id);closeNew();if(window.innerWidth<=760)setSidebarOpen(false);}}),
       h('datalist', { id: 'cp-known-projects' }, knownCwds.map(value => h('option', { key: value, value }))),
       h('div', { className: 'cp-dialog-actions' }, h('button', { type: 'button', className: 'cp-btn', onClick: closeNew }, '取消'), h('button', { className: 'cp-btn primary', disabled: busy || (engine === 'codex' && !connected) || !newCwd.trim().startsWith('/') }, busy ? '创建中…' : '创建聊天')))) : null);
 }

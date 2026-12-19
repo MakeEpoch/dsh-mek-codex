@@ -16,7 +16,7 @@ function UnreadIndicator({ label = '待阅读' }) {
   return h('span', { className: 'cp-unread-dot', role: 'status', 'aria-label': label, title: label });
 }
 
-export function ThreadRow({ thread, selected, running, occupied, onSelect, standalone, onPin, onArchive, archived, actionsDisabled }) {
+export function ThreadRow({ thread, selected, running, occupied, onSelect, standalone, onPin, onArchive, onMove, archived, actionsDisabled }) {
   const unread = !running && Boolean(thread.readState?.firstUnread);
   const canPin = onPin && !archived;
   const pinLabel = thread.pinned ? '取消置顶' : '置顶聊天';
@@ -33,11 +33,12 @@ export function ThreadRow({ thread, selected, running, occupied, onSelect, stand
       running ? h(RunningIndicator, { label: '运行中' }) : unread ? h(UnreadIndicator)
         : occupied ? h('span', { className: 'cp-occupied-dot', title: '可能被其他客户端使用' }) : null),
     canPin || onArchive ? h('div', { className: 'cp-thread-tools' },
+      onMove ? action('移动到项目','folder',()=>onMove(thread)) : null,
       canPin ? action(pinLabel, thread.pinned ? 'unpin' : 'pin', () => onPin(thread.id, !thread.pinned)) : null,
       onArchive ? action(archiveLabel, archived ? 'unarchive' : 'archive', () => onArchive(thread.id, archived)) : null) : null);
 }
 
-export function SessionRows({ rows, selectedId, selectedProjectId, menuProjectId, runningOf, occupiedOf, onSelect, onNewInProject, onProjectActions, onPin, onArchive, archived, canCreate, hasMore, loadingMore, paginationPaused, paginationError, onLoadMore, resetKey }) {
+export function SessionRows({ rows, selectedId, selectedProjectId, menuProjectId, runningOf, occupiedOf, onSelect, onNewInProject, onProjectActions, onPin, onArchive, onMove, archived, canCreate, hasMore, loadingMore, paginationPaused, paginationError, onLoadMore, resetKey }) {
   const [folded, setFolded] = useState({});
   const [expanded, setExpanded] = useState({});
   const recent = rows.find(row => row.kind === 'section' && row.cwd === 'section:chats');
@@ -144,7 +145,7 @@ export function SessionRows({ rows, selectedId, selectedProjectId, menuProjectId
                       setFolded(previous => ({ ...previous, [row.cwd]: false }));
                       onNewInProject(row.projectId);
                     } }, h(Icon, { name: 'plus', size: 15 })) : null,
-                  onProjectActions && !row.local ? h('button', { type: 'button', className: 'cp-icon-btn', disabled: !canCreate,
+                  onProjectActions ? h('button', { type: 'button', className: 'cp-icon-btn', disabled: !canCreate && !row.local,
                     title: `项目操作 · ${row.label}`, 'aria-label': `项目操作 · ${row.label}`, 'aria-expanded': row.projectId === menuProjectId,
                     onClick: event => onProjectActions(row, event.currentTarget) }, h(Icon, { name: 'more', size: 15 })) : null) : null)
             : row.kind === 'more'
@@ -156,7 +157,7 @@ export function SessionRows({ rows, selectedId, selectedProjectId, menuProjectId
                 occupied: occupiedOf(row.thread.id),
                 onSelect,
                 onPin,
-                onArchive,
+                onArchive, onMove,
                 archived,
                 actionsDisabled: !canCreate,
                 standalone: row.standalone,

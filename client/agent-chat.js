@@ -1,4 +1,8 @@
 import React, { useEffect, useRef, useState } from 'react';
+import { AgentComposer } from './components/agent-controls.js';
+import { FileContext } from './file-context.js';
+import { FilePreview } from './components/file-preview.js';
+import { ImagePreview } from './components/image-attachment.js';
 import { TurnList } from './components/turns.js';
 import { Icon } from './components/icon.js';
 import { Center } from './components/common.js';
@@ -10,30 +14,54 @@ function turn(run) {
     id: run.turnId,
     status: run.status === 'running' ? 'inProgress' : run.status === 'history' ? null : run.status,
     items: [
-      { id: 'prompt', type: 'userMessage', content: [{ type: 'text', text: run.prompt }] },
-      ...run.tools.map((tool, i) => ({ id: String(i), type: 'mcpToolCall', tool })),
+      {
+        id: 'prompt',
+        type: 'userMessage',
+        content: [
+          { type: 'text', text: run.prompt },
+          ...(run.images || []).map((path) => ({ type: 'localImage', path })),
+        ],
+      },
+      ...(run.plan?.length
+        ? [
+            {
+              id: 'plan',
+              type: 'plan',
+              text: run.plan
+                .map((e) => (e.status === 'completed' ? '✓ ' : e.status === 'in_progress' ? '→ ' : '· ') + e.text)
+                .join('\n'),
+            },
+          ]
+        : []),
+      ...run.tools.map((tool, i) => ({
+        id: String(i),
+        type: 'mcpToolCall',
+        tool: tool.name || tool,
+        status: tool.status === 'in_progress' ? 'inProgress' : tool.status,
+        output: tool.output,
+      })),
       { id: 'answer', type: 'agentMessage', text: run.text + (run.error ? '\n\n' + run.error : '') },
     ],
   };
 }
 
-export function AgentChat({ client, row, toggle, draft = '', save, refresh, handoff, workspace }) {
+export function AgentChat({ client, row, toggle, draft = '', images = [], save, refresh, handoff, workspace }) {
   const [info, setInfo] = useState(null);
   const [older, setOlder] = useState(null);
-  const [model, setModel] = useState('');
+  const [fileTarget, setFileTarget] = useState(null);
+  const [imageTarget, setImageTarget] = useState(null);
+  const [fileWidth, setFileWidth] = useState(420);
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
   const [visible, setVisible] = useState(true);
   const [editing, setEditing] = useState(false);
-  const composing = useRef(false);
-  const compositionEnd = useRef(0);
   const request = useRef();
   const target = { threadId: row.id, agentId: row.agentId };
   const call = (method, args) => client.call('agents.' + method, { ...target, ...args });
   useEffect(() => {
     let stale = false;
     const latest = Boolean(info && row.running && info.turnId === row.turnId);
-    call('read', { latest })
+    call('read', { latest, controlVersion: info?.controlVersion })
       .then((value) => {
         if (stale) return;
         setInfo((prev) =>
@@ -41,6 +69,8 @@ export function AgentChat({ client, row, toggle, draft = '', save, refresh, hand
             ? {
                 ...value,
                 models: prev.models,
+                controls: value.controls ?? prev.controls,
+                commands: value.commands ?? prev.commands,
                 turns: [...value.turns, ...prev.turns.slice(1)],
                 nextCursor: prev.nextCursor,
               }
@@ -72,18 +102,22 @@ export function AgentChat({ client, row, toggle, draft = '', save, refresh, hand
     }
   }
   const update = (action, value) => run('update', { action, value, turnId: info?.turnId });
-  const send = async () => {
-    if (busy || !draft.trim() || row.running || info.running) return;
-    if (request.current?.text !== draft || request.current.model !== model) {
+  const send = async (queue = false) => {
+    if (busy || (!draft.trim() && !images.length) || (!queue && (row.running || info.running)) || info.configuring)
+      return;
+    if (
+      request.current?.text !== draft ||
+      JSON.stringify(request.current.images) !== JSON.stringify(images.map((i) => i.path))
+    ) {
       request.current = {
         text: draft,
-        model,
+        images: images.map((i) => i.path),
         requestId: globalThis.crypto.getRandomValues(new Uint32Array(4)).join('-'),
       };
     }
-    if (await run('send', request.current)) {
+    if (await run(queue ? 'enqueue' : 'send', { ...request.current, turnId: info.turnId })) {
       request.current = null;
-      save('');
+      save('', []);
       setEditing(true);
     }
   };
@@ -104,7 +138,7 @@ export function AgentChat({ client, row, toggle, draft = '', save, refresh, hand
       setBusy(false);
     }
   }
-  return h(
+  const chat = h(
     'section',
     { className: 'cp-preview' },
     h(
@@ -215,7 +249,7 @@ export function AgentChat({ client, row, toggle, draft = '', save, refresh, hand
             '上次执行结果未知，不会自动重发。',
             h('button', { className: 'cp-btn', onClick: () => update('ack') }, '已核实，允许继续'),
           )
-        : !info.owned && (!editing || info.resumable === false) && !info.running && messages.length
+        : !info.owned && (!editing || row.agentId !== 'claude' || info.resumable === false) && !info.running
           ? h(
               'div',
               { className: 'cp-readonly-banner' },
@@ -233,65 +267,46 @@ export function AgentChat({ client, row, toggle, draft = '', save, refresh, hand
                   '继续此聊天',
                 ),
             )
-          : h(
-              'div',
-              { className: 'cp-composer-shell', style: { paddingBottom: 16 } },
-              h(
-                'div',
-                { className: 'cp-composer' },
-                h('textarea', {
-                  value: draft,
-                  disabled: busy,
-                  placeholder: '描述任务，Enter 发送',
-                  rows: 3,
-                  maxLength: 32000,
-                  'aria-label': '输入消息',
-                  onChange: (e) => save(e.target.value),
-                  onCompositionStart: () => { composing.current = true; },
-                  onCompositionEnd: () => { composing.current = false; compositionEnd.current = Date.now(); },
-                  onKeyDown: (e) => {
-                    if (composing.current || Date.now() - compositionEnd.current < 80) return;
-                    if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing && e.keyCode !== 229) {
-                      e.preventDefault();
-                      void send();
-                    }
-                  },
-                }),
-                h(
-                  'div',
-                  { className: 'cp-agent-options' },
-                  info.models?.length
-                    ? h(
-                        'select',
-                        {
-                          className: 'cp-select',
-                          'aria-label': '模型',
-                          value: model,
-                          disabled: busy || row.running,
-                          onChange: (e) => setModel(e.target.value),
-                        },
-                        h('option', { value: '' }, info.model || '默认模型'),
-                        ...info.models.map((id) => h('option', { key: id, value: id }, id)),
-                      )
-                    : h('small', null, '使用原生配置'),
-                  h('span', { className: 'cp-spacer' }),
-                  row.running
-                    ? h(
-                        'button',
-                        {
-                          className: 'cp-btn',
-                          disabled: busy,
-                          onClick: () => run('interrupt', { turnId: info.turnId }),
-                        },
-                        '停止',
-                      )
-                    : h(
-                        'button',
-                        { className: 'cp-btn primary', disabled: busy || !draft.trim(), onClick: send },
-                        '发送',
-                      ),
-                ),
-              ),
-            )),
+          : h(AgentComposer, {
+              info,
+              client,
+              draft,
+              images,
+              save,
+              busy,
+              setBusy,
+              setError,
+              run,
+              send,
+              running: row.running || info.running,
+            })),
+  );
+  const threadId = row.id;
+  return h(
+    FileContext.Provider,
+    {
+      value: {
+        baseDirectory: row.cwd,
+        fileUrl: client.fileUrl ? (params) => client.fileUrl({ threadId, ...params }) : null,
+        openImage: (target, trigger) => setImageTarget({ ...target, trigger }),
+        openFile: setFileTarget,
+      },
+    },
+    h(
+      'div',
+      { className: 'cp-chat-workspace', inert: imageTarget ? '' : undefined },
+      chat,
+      fileTarget &&
+        h(FilePreview, {
+          key: JSON.stringify(fileTarget),
+          client,
+          threadId,
+          target: fileTarget,
+          onClose: () => setFileTarget(null),
+          width: fileWidth,
+          setWidth: setFileWidth,
+        }),
+    ),
+    imageTarget && h(ImagePreview, { target: imageTarget, onClose: () => setImageTarget(null) }),
   );
 }

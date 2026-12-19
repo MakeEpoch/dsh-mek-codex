@@ -221,6 +221,7 @@ export function Conversation({ client, threadId, title, connected, streaming, sh
             pendingDraft ? h('button', { className: 'cp-link', onClick: () => { setDraft(pendingDraft.text ?? ''); setAttachments((pendingDraft.images ?? []).map(path => ({ path, name: basename(path) }))); } }, '恢复草稿') : null,
             h('button', { className: 'cp-btn', onClick: () => onRefreshReconcile(threadId), disabled: busy }, '刷新核对')) : null,
           h(Composer, { client, threadId, draft, setDraft, attachments, setAttachments, busy, running, settingsDisabled: !connected, blocked: presence?.resumeSafe === false || Boolean(unsafe) || !connected,
+            mode: presence?.mode ?? runtime?.settings?.mode, serviceTier: presence ? presence.serviceTier : runtime?.settings?.serviceTier,
             modelLabel: model?.displayName ?? selectedModel, modelId: selectedModel, models, effort, reviewer, reviewerOverride: presence?.approvalsReviewerOverride, approvalBlocked: approvals.length > 0, queueCount: runtime?.queueCount,
             onSend: send, onSteer: steer, onQueue: queue, onQueueList: () => onQueueList(threadId), onInterrupt: () => onInterrupt(threadId), onFiles: pickFiles, onApplySettings: params => onApplySettings?.(threadId, params) })) :
           h('div', { className: 'cp-readonly-banner' }, h('div', null, h('strong', null, externallyRunning ? '正在其他客户端运行' : '只读同步'), h('span', { role: 'status' },

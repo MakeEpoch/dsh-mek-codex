@@ -255,7 +255,7 @@ export function useActions({ client, pushNotice, setBusy, setPresence, setOccupi
         if (result?.presence) setPresence(previous => ({ ...previous, [threadId]: result.presence }));
         const patch = Object.fromEntries(Object.entries(params).filter(([, value]) => value !== undefined));
         setThreadRuntime(threadId, { settings: { ...(runtimeMap[threadId]?.settings ?? {}), ...patch, ...result?.settings } });
-        pushNotice(params.approvalsReviewer ? '已更新审批方式，从下一轮生效' : '已更新模型与推理设置');
+        pushNotice(params.mode ? (params.mode === 'plan' ? '已进入计划模式' : '已退出计划模式') : params.approvalsReviewer ? '已更新审批方式，从下一轮生效' : '已更新模型与推理设置');
         return true;
       } catch (cause) {
         pushNotice(`设置失败：${cause?.message || cause}`);

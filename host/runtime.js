@@ -1,4 +1,4 @@
-import { codexExecutable } from './agents/executable.js';
+import { findAgent } from './agents/install.js';
 import { spawn } from 'node:child_process';
 import { LineTransport } from './transport.js';
 import { badRequest } from './helpers.js';
@@ -112,7 +112,7 @@ export class CodexRuntime {
     if (this.child && this.state.status === 'connected') return this.snapshot();
     if (this.child) await this.stopOnce({ silent: true });
 
-    const bin = codexExecutable(this.config.codexBin || process.env.CODEX_BIN);
+    const bin = findAgent(this.config.stateDir || '.', 'codex', this.config.codexBin || process.env.CODEX_BIN);
     if (!bin) return this.setState({ status: 'not-installed', detail: '未找到 OpenAI Codex CLI，请配置 codexBin' });
     this.setState({ status: 'connecting', detail: `正在启动 ${bin} app-server`, lastError: null, codexVersion: null });
 

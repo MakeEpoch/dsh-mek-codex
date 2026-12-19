@@ -126,3 +126,33 @@ test('the Cordis service is available without a Bot plugin and distinct from bro
   assert.equal(typeof service.follow, 'function');
   assert.equal((await (await fetch(request('bot.send'))).json()).result.error.code, 'unknown-method');
 });
+
+test('resume retries only a missing VS Code profile, keeping the same thread and a read-only sandbox', async t => {
+  const { runtime, handlers } = setup(t);
+  const attempts = [];
+  const missing = Object.assign(new Error('-32600: failed to load configuration: Could not load saved permission profile `vscode-workspace`: default_permissions requires a `[permissions]` table.'), { code: -32600 });
+  runtime.request = async (method, args) => {
+    assert.equal(method, 'thread/resume');
+    attempts.push(args);
+    if (attempts.length === 1) throw missing;
+    return { thread: { id: args.threadId } };
+  };
+  await handlers.resume(target);
+  assert.deepEqual(attempts, [target, { ...target, sandbox: 'read-only', approvalPolicy: 'on-request' }]);
+  assert.equal(runtime.isOwned(target.threadId), true);
+});
+
+test('resume respects explicit sandbox, other profiles and active writers', async t => {
+  const { runtime, handlers } = setup(t);
+  let attempts = 0;
+  for (const [args, message] of [
+    [{ ...target, sandbox: 'read-only' }, 'Could not load saved permission profile `vscode-workspace`'],
+    [target, 'Could not load saved permission profile `another`'],
+    [target, 'active writer'],
+  ]) {
+    runtime.request = async () => { attempts++; throw Object.assign(new Error(message), { code: -32600 }); };
+    await assert.rejects(handlers.resume(args));
+  }
+  assert.equal(attempts, 3);
+  assert.equal(runtime.isOwned(target.threadId), false);
+});

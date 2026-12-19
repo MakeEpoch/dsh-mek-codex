@@ -9,11 +9,13 @@ const TEXT_LIMIT = 256 * 1024;
 const SCAN_LIMIT = 16 * 1024 * 1024;
 const inside = (root, file) => { const part = relative(root, file); return !part || !part.startsWith(`..${process.platform === 'win32' ? '\\' : '/'}`) && part !== '..' && !isAbsolute(part); };
 
-export function createFiles(runtime, stateDir, config = {}) {
+export function createFiles(runtime, stateDir, config = {}, agentThread) {
   async function locate(payload) {
     const link = parseFileLink(payload.href);
     if (!payload.threadId || !link) throw badRequest('无效的文件链接');
-    const { thread } = await runtime.request('thread/read', { threadId: String(payload.threadId), includeTurns: false });
+    const thread = String(payload.threadId).startsWith('mek:')
+      ? agentThread?.(payload.threadId)
+      : (await runtime.request('thread/read', { threadId: String(payload.threadId), includeTurns: false })).thread;
     if (!thread?.cwd || !isAbsolute(thread.cwd)) throw badRequest('聊天没有有效工作目录');
     const roots = await Promise.all([thread.cwd, join(stateDir, 'uploads'), '/tmp', ...(Array.isArray(config.filePreviewRoots) ? config.filePreviewRoots : [])].filter(root => typeof root === 'string' && isAbsolute(root)).map(root => realpath(root).catch(() => null)));
     const path = await realpath(resolve(payload.baseDirectory || thread.cwd, link.path)).catch(error => { if (error.code === 'ENOENT') throw badRequest('文件不存在', 'file-not-found'); throw error; });
