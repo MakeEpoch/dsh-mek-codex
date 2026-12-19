@@ -107,10 +107,10 @@ test('reads an external writer’s latest exact turn before its progress is save
 test('the Cordis service is available without a Bot plugin and distinct from browser RPC', async t => {
   const dir = mkdtempSync(join(tmpdir(), 'mek-codex-bridge-route-'));
   const routes = new Map();
-  let stop, service;
+  let stop, service, agents;
   apply({ connection: { fetch: { register(route) { routes.set(route.path, route); return () => routes.delete(route.path); } } },
     effect(fn) { stop = fn(); },
-    provide(name, value) { assert.equal(name, 'mekCodexBridge'); service = value; },
+    provide(name, value) { if (name === 'mekAgentBridge') { agents = value; return; } assert.equal(name, 'mekCodexBridge'); service = value; },
   }, { stateDir: dir, codexBin: '/nonexistent/mek-test' });
   t.after(async () => { await stop(); rmSync(dir, { recursive: true, force: true }); });
   const fetch = routes.get('/api/dsh-mek-codex').fetch;
@@ -119,6 +119,8 @@ test('the Cordis service is available without a Bot plugin and distinct from bro
     body: JSON.stringify({ type: 'client-request', method: 'dsh-mek-codex', rpcId: 'fixture', payload: { method, payload: target } }),
   });
   assert.equal(service.version, 1);
+  assert.equal(agents.catalog()[0].id, 'codex');
+  await assert.rejects(agents.send({ ...send, agentId: 'missing' }), { code: 'unknown-agent' });
   assert.equal(typeof service.send, 'function');
   assert.equal(typeof service.attach, 'function');
   assert.equal(typeof service.follow, 'function');

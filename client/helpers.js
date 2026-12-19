@@ -56,7 +56,7 @@ export function buildSessionRows(items, { source, navigation, selectedId, matche
       kind: 'group', cwd: `project:${project.id}`, label: project.name, count: threads.length,
       running: runningProjects.has(project.id),
       unread: unreadProjects.has(project.id),
-      projectId: project.id, nativeId: project.nativeId, roots: project.roots, groupType: 'project',
+      projectId: project.id, nativeId: project.nativeId, ...(project.local ? { local: true } : {}), roots: project.roots, groupType: 'project',
       pinned: Boolean(project.pinned), sectionId: project.sectionId ?? null,
       defaultCollapsed: !matchesOnly && (typeof project.expanded === 'boolean'
         ? !project.expanded

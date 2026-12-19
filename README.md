@@ -1,8 +1,8 @@
-# dsh-mek-codex
+# MEK Agents · dsh-mek-codex
 
-MakeEpoch 的 DSH Codex 集成插件。在 DSH 中浏览 Codex 会话、查看原始历史，并在明确进入会话后继续对话。
+DSH 多 Agent 编程工作台。统一管理 Codex、Claude Code、OpenCode、Gemini CLI、Pi 和自定义 ACP 会话，支持接力、主 Bot 派工和独立 Git 工作空间。见 [多 Agent 使用及配置](docs/agents.md)。
 
-会话通过本机 `codex app-server` 读取和操作，继续使用 Codex 自己的存储。浏览器代码由 DSH 加载并复用 DSH 的 React。
+Codex 会话通过本机 `codex app-server` 读取和操作，继续使用 Codex 自己的存储。浏览器代码由 DSH 加载并复用 DSH 的 React。
 
 0.2.0 的界面布局示意（模拟数据；0.2.1 的项目导航已按注册项目修正）：
 
@@ -22,7 +22,7 @@ MakeEpoch 的 DSH Codex 集成插件。在 DSH 中浏览 Codex 会话、查看�
 
 0.2.1 修复真实 DSH React 18 打开聊天崩溃，并改为读取真实项目归属，详见 [修复说明](docs/fix-0.2.1.md)。
 
-## 功能
+## Codex 原生功能
 
 - 原生注册项目、置顶和自定义分区导航；项目多根目录与历史明确聊天归属兼容。
 - 项目折叠与逐步展开、标题搜索、来源与归档筛选、分页和虚拟滚动；其他聊天独立收纳。
@@ -38,12 +38,12 @@ MakeEpoch 的 DSH Codex 集成插件。在 DSH 中浏览 Codex 会话、查看�
 
 ## 安装
 
-需要 Node.js `^22.19.0 || >=24`、DSH `>=0.2.1-rc.2 <0.4.0-0`，以及已登录的 Codex CLI。本版真实协议冒烟验证使用 Codex `0.165.0`；实验接口可能随 CLI 版本改变。
+需要 Node.js `^22.19.0 || >=24`、DSH `>=0.2.1-rc.2 <0.4.0-0`，以及至少一种可用的 Agent CLI。本版在隔离环境验证了 Codex `0.177.3` 的连接和列表；其他引擎的验证范围见[多 Agent 使用及配置](docs/agents.md)。
 
 从 [Releases](https://github.com/MakeEpoch/dsh-mek-codex/releases) 下载发行包，然后执行：
 
 ```sh
-dsh plugin --profile web add -w ./dsh-mek-events-0.1.1.tgz ./dsh-mek-codex-0.2.15.tgz --ignore-scripts
+dsh plugin --profile web add -w ./dsh-mek-events-0.1.1.tgz ./dsh-mek-codex-0.3.0.tgz --ignore-scripts
 ```
 
 `dsh-mek-events` 安装包从 [DSH 插件生态发行页](https://github.com/MakeEpoch/dsh-plugins/releases) 获取。也可在仓库内构建 Codex 安装包：
@@ -62,7 +62,7 @@ npm pack
 
 ```sh
 dsh plugin --profile web remove dsh-codex-panel
-dsh plugin --profile web add -w ./dsh-mek-codex-0.2.15.tgz --ignore-scripts
+dsh plugin --profile web add -w ./dsh-mek-codex-0.3.0.tgz --ignore-scripts
 ```
 
 新版保留 `codex-panel` 配置行和面板 ID，继续使用 `$DSH_HOME/codex-panel/state.json`（未设 DSH_HOME 时为 `~/.dsh/codex-panel/state.json`），并兼容旧 RPC 路径。自定义的 `stateDir`、`codexBin` 配置应原样保留。
@@ -72,6 +72,8 @@ dsh plugin --profile web add -w ./dsh-mek-codex-0.2.15.tgz --ignore-scripts
 ```text
 host/
   index.js         DSH 生命周期与 HTTP RPC 路由
+  codex-adapter.js 原生 Codex 运行时与兼容服务
+  agents/          引擎注册、会话持久化、Claude/ACP 协议与受管工作空间
   transport.js     stdio JSON-RPC 传输
   runtime.js       app-server 进程、握手、串行启动/停止/重启
   approvals.js     审批队列、决定校验、超时与断线拒绝

@@ -51,7 +51,7 @@ export function useActions({ client, pushNotice, setBusy, setPresence, setOccupi
     [client, pushNotice, refreshPresence],
   );
 
-  const createThread = useCallback(async (cwdValue, projectId) => {
+  const createThread = useCallback(async (cwdValue, projectId, onCreated) => {
     if (!cwdValue?.trim()) return;
     setBusy(true);
     try {
@@ -59,6 +59,7 @@ export function useActions({ client, pushNotice, setBusy, setPresence, setOccupi
       const threadId = result.thread?.id;
       pushNotice(`已创建会话 ${String(threadId ?? '').slice(0, 8)}…`);
       if (threadId) {
+        onCreated?.(threadId);
         setSelectedId(threadId);
         setPresence((previous) => ({ ...previous, [threadId]: result.presence }));
         setThreadRuntime(threadId, { settings: result.settings ?? null });

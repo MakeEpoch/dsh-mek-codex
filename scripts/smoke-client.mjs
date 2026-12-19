@@ -5,7 +5,7 @@
  * Fakes window.__ModuleLoader__ and the two client services the plugin injects
  * (`connection.rpc`, `slots`), runs the factory, and checks that it registers:
  *   - the main panel under key "codex-panel"
- *   - the left-sidebar entry "Codex 会话" with the same id
+ *   - the left-sidebar entry "MEK Agents" with the same id
  *
  *   node scripts/smoke-client.mjs
  */
@@ -88,7 +88,7 @@ if (!main || main.key !== 'codex-panel') {
 if (!sidebar || sidebar.id !== 'codex-panel') {
   console.error('[smoke] FAIL: sidebar.panellist entry not registered with id codex-panel');
   failed = true;
-} else if (typeof sidebar.label === 'function' && sidebar.label() !== 'Codex 会话') {
+} else if (typeof sidebar.label === 'function' && sidebar.label() !== 'MEK Agents') {
   console.error('[smoke] FAIL: sidebar label is', sidebar.label());
   failed = true;
 }

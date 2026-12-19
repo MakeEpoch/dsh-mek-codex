@@ -1,7 +1,7 @@
 {
   "name": "dsh-mek-codex",
-  "version": "0.2.15",
-  "description": "MakeEpoch Codex integration for DSH: conversations, streaming and approvals",
+  "version": "0.3.0",
+  "description": "MEK Agents for DSH: Codex, Claude Code, ACP and isolated worktrees",
   "type": "module",
   "main": "./host/index.js",
   "exports": {

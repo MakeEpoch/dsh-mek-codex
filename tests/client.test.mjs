@@ -965,7 +965,7 @@ test('the project row sets the project and directory and opens an empty chat for
   await act(async () => root.render(h(Panel, { client: api })));
   await click('在 Example project 中新建聊天');
   const dialog = document.querySelector('[role="dialog"]');
-  assert.equal(dialog.querySelector('select').value, 'project-a');
+  assert.equal(dialog.querySelector('[aria-label="选择项目"]').value, 'project-a');
   assert.equal(dialog.querySelector('input').value, '/example/project');
   await act(async () => dialog.querySelector('form').requestSubmit());
   assert.deepEqual(startParams, { projectId: 'project-a', cwd: '/example/project' });

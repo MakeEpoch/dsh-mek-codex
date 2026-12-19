@@ -148,7 +148,7 @@ export function TurnBlock({ turn, live, plan, working = live }) {
     const images = item.type === 'userMessage' ? item.content?.filter(isImage) : null;
     if (!text.trim() && !images?.length) continue;
     flush();
-    blocks.push(h('article', { key: item.id ?? index, className: `cp-message ${item.type === 'userMessage' ? 'cp-message-user' : 'cp-message-agent'}`, 'aria-label': item.type === 'userMessage' ? '用户消息' : 'Codex 回复' },
+    blocks.push(h('article', { key: item.id ?? index, className: `cp-message ${item.type === 'userMessage' ? 'cp-message-user' : 'cp-message-agent'}`, 'aria-label': item.type === 'userMessage' ? '用户消息' : 'Agent 回复' },
       images?.length ? h('div', { className: 'cp-attachments' }, images.map((image, index) => h(ImageAttachment, { key: index, path: image.path, url: image.url }))) : null,
       text ? h(Markdown, { text }) : null));
   }

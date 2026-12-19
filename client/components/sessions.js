@@ -28,7 +28,8 @@ export function ThreadRow({ thread, selected, running, occupied, onSelect, stand
       type: 'button', className: `cp-thread${standalone ? ' cp-thread-standalone' : ''}${selected ? ' selected' : ''}`, onClick: () => onSelect(thread.id),
       'aria-current': selected ? 'page' : undefined,
       title: `${thread.title}\n${thread.cwd} · ${sourceLabel(thread.sourceKind)} · ${formatTime(thread.updatedAt)}${unread ? ' · 待阅读' : ''}${occupied ? ' · 可能被其他客户端使用' : ''}`,
-    }, h('span', { className: 'cp-thread-title' }, thread.title),
+    }, h('span', { className: 'cp-thread-title' }, h('small', { className: 'cp-engine', 'data-engine': thread.agentId || 'codex', 'aria-label': thread.agentId || 'Codex' }), thread.title),
+      thread.status === 'waiting-approval' ? h('strong', { title: '待审批' }, '待批') : ['failed', 'unknown'].includes(thread.status) ? h('strong', { title: '请核对执行结果' }, '!') : null,
       running ? h(RunningIndicator, { label: '运行中' }) : unread ? h(UnreadIndicator)
         : occupied ? h('span', { className: 'cp-occupied-dot', title: '可能被其他客户端使用' }) : null),
     canPin || onArchive ? h('div', { className: 'cp-thread-tools' },
@@ -138,12 +139,12 @@ export function SessionRows({ rows, selectedId, selectedProjectId, menuProjectId
                   (folded[row.cwd] ?? row.defaultCollapsed) ? h(React.Fragment, null,
                     row.running ? h(RunningIndicator) : null, row.unread ? h(UnreadIndicator, { label: '有待阅读的聊天' }) : null) : null),
                 row.nativeId || onProjectActions ? h('div', { className: 'cp-project-tools' },
-                  row.nativeId ? h('button', { type: 'button', className: 'cp-icon-btn', disabled: !canCreate,
+                  row.nativeId || row.local ? h('button', { type: 'button', className: 'cp-icon-btn', disabled: !canCreate,
                     title: `在 ${row.label} 中新建聊天`, 'aria-label': `在 ${row.label} 中新建聊天`, onClick: () => {
                       setFolded(previous => ({ ...previous, [row.cwd]: false }));
                       onNewInProject(row.projectId);
                     } }, h(Icon, { name: 'plus', size: 15 })) : null,
-                  onProjectActions ? h('button', { type: 'button', className: 'cp-icon-btn', disabled: !canCreate,
+                  onProjectActions && !row.local ? h('button', { type: 'button', className: 'cp-icon-btn', disabled: !canCreate,
                     title: `项目操作 · ${row.label}`, 'aria-label': `项目操作 · ${row.label}`, 'aria-expanded': row.projectId === menuProjectId,
                     onClick: event => onProjectActions(row, event.currentTarget) }, h(Icon, { name: 'more', size: 15 })) : null) : null)
             : row.kind === 'more'

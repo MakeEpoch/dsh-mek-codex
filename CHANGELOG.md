@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.3.0 — 2026-12-19
+
+- MEK Agents：保留原有 Codex 兼容入口，新增 Claude Code 和 ACP 适配、原生会话查找、统一项目列表、审批及交接草稿。
+- 通过 mekAgentBridge 支持主 Bot 多引擎派工及跟进；新增受管 Worktree 的差异查看、快进合并和清理。
+
 ## 0.2.15 — 2026-12-13
 
 - 使用顶层 `engines.dsh` 声明 DSH 0.3.x 兼容范围，保留原有最低版本。

@@ -46,7 +46,7 @@ export function apply(ctx) {
     disposers.push(ctx.slots.inject('main', () => ctx.slots.register({ name: 'main', key: PANEL_ID }, Main)));
     disposers.push(
       ctx.slots.inject('sidebar.panellist', () =>
-        ctx.slots.register({ name: 'sidebar.panellist', id: PANEL_ID, order: 30, label: () => 'Codex 会话' }, Icon),
+        ctx.slots.register({ name: 'sidebar.panellist', id: PANEL_ID, order: 30, label: () => 'MEK Agents' }, Icon),
       ),
     );
     return () => {
