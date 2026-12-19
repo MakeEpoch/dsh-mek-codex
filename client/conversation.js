@@ -1,3 +1,4 @@
+import { ChatHeading } from './components/desk.js';
 import React, { useState, useEffect, useRef, useCallback } from 'react';
 import { TURNS_PAGE_SIZE } from './constants.js';
 import { sourceLabel, basename, mergeLiveItems } from './helpers.js';
@@ -17,7 +18,7 @@ import { DisclosurePopover } from './components/popover.js';
 const h = React.createElement;
 const sortableTurnId = /^[\da-f]{8}-[\da-f]{4}-7[\da-f]{3}-[\da-f]{4}-[\da-f]{12}$/i;
 
-export function Conversation({ client, threadId, title, connected, streaming, sharedEvents, onObservation, onReadState, occupied, runtime, live, recoveryRevision, approvals = [], models = [], notices = [], onResume, onRelease, onSend, onSteer, onInterrupt, onQueue, onQueueList, onRefreshReconcile, onDismissNotice, onDecide, onApplySettings, onRename, onPin, pinned, onArchive, onUnarchive, onDelete, archivedView, onToggleSidebar, onNewThread, handoff, workspace, draftSnapshot, onDraftChange, globalBusy }) {
+export function Conversation({ client, threadId, title, connected, streaming, sharedEvents, onObservation, onReadState, occupied, runtime, live, recoveryRevision, approvals = [], models = [], notices = [], onResume, onRelease, onSend, onSteer, onInterrupt, onQueue, onQueueList, onRefreshReconcile, onDismissNotice, onDecide, onApplySettings, onRename, onPin, pinned, onArchive, onUnarchive, onDelete, archivedView, onToggleSidebar, home, desk, handoff, workspace, draftSnapshot, onDraftChange, globalBusy }) {
   const [meta, setMeta] = useState(null);
   const [turns, setTurns] = useState([]);
   const [cursor, setCursor] = useState(null);
@@ -188,9 +189,10 @@ export function Conversation({ client, threadId, title, connected, streaming, sh
 
   const header = h('header', { className: 'cp-chat-header' },
     h('button', { className: 'cp-icon-btn', onClick: onToggleSidebar, 'aria-label': '切换聊天列表', title: '切换聊天列表' }, h(Icon, { name: 'sidebar' })),
-    h('div', { className: 'cp-chat-heading' }, h('h2', null, heading || (threadId ? '正在打开聊天…' : 'MEK Agents')), meta?.cwd ? h('span', { title: meta.cwd }, meta.projectName || basename(meta.cwd)) : null),
-    h('span', { className: 'cp-spacer' }),
-    running ? h('span', { className: 'cp-subtle-state' }, h('span', { className: 'cp-spinner' }), '处理中') : null,
+    h(ChatHeading, { title:heading || (threadId ? '正在打开聊天…' : 'MEK Agents'), agent:threadId && 'codex',
+      cwd:meta?.cwd, project:meta?.projectName, home:threadId && home,
+      state: approvals.length ? '待审批' : running ? '运行中' : unsafe ? '待核实' : threadId && meta && !owned ? '只读' : '',
+      handoff:handoff && displayTurns.length ? () => handoff(displayTurns) : null }),
     threadId ? h(DisclosurePopover, { summary: { 'aria-label': '会话操作', title: '会话操作' }, trigger: h(Icon, { name: 'more' }) },
       h('div', { className: 'cp-popover' },
         handoff && h('button', { onClick: event => menuAction(event, () => handoff(displayTurns)) }, '交给其他 Agent…'),
@@ -211,7 +213,7 @@ export function Conversation({ client, threadId, title, connected, streaming, sh
       h('span', { className: 'cp-thread-id' }, threadId), h('button', { className: 'cp-link', onClick: copyId }, copied ? '已复制' : '复制 ID'),
       h('span', null, owned ? '已接入本面板' : occupied ? '可能被其他客户端使用' : '历史预览')) : null,
     notices.length ? h('div', { className: 'cp-notices' }, notices.map((notice, index) => h(NoticeBox, { key: index, onDismiss: () => onDismissNotice?.(index) }, notice))) : null,
-    !threadId ? h('div', { className: 'cp-welcome' }, h('div', { className: 'cp-welcome-mark' }, h(Icon, { name: 'command', size: 32 })), h('h1', null, '开始一段新的协作'), h('p', null, '选择项目中的聊天继续，或创建新聊天。'), h('button', { className: 'cp-btn primary', onClick: onNewThread, disabled: !connected }, h(Icon, { name: 'plus', size: 16 }), '新聊天')) :
+    !threadId ? desk :
       h(React.Fragment, null,
         h('div', { className: 'cp-preview-body' }, error || !meta && sync.error ? h(ErrorBox, { message: error || sync.error, onRetry: load }) : (loading || topic && connected) && !meta ? h(SkeletonRows, { count: 5 }) : !turns.length && !liveTurn ? h(Center, { title: '有什么想一起完成的？' }, owned ? '在下方描述任务，Codex 会在当前项目中继续。' : '继续聊天后，可以在当前项目中协作。') :
           h(TurnList, { turns: displayTurns, liveTurn, livePlan: owned ? live?.plan : null, working, threadId, hasOlder: Boolean(cursor), loadingOlder, onLoadOlder: loadOlder, onLatestVisible: setLatestVisible })),

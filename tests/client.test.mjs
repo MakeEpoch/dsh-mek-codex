@@ -666,6 +666,21 @@ test('approval buttons carry complete structured decisions', async t => {
   await click('批准并记住规则');
   assert.deepEqual(actual, decision);
 });
+test('permission approvals show the requested access and grant scopes', async t => {
+  const root = dom(t); let actual;
+  await act(async () => root.render(h(ApprovalCard, {
+    request: {
+      requestId: 'permission', method: 'item/permissions/requestApproval', cwd: '/work',
+      permissions: { fileSystem: { write: ['/work'] }, network: { enabled: true } },
+      available: ['grant_turn', 'grant_session', 'decline'],
+    },
+    onDecide: (id, value) => { actual = [id, value]; },
+  })));
+  assert.match(document.body.textContent, /写入：\/work/);
+  assert.match(document.body.textContent, /网络访问/);
+  await click('允许本会话');
+  assert.deepEqual(actual, ['permission', 'grant_session']);
+});
 test('two running threads retain independent streamed text and pending approvals recover', async t => {
   const root = dom(t); let state;
   let count = 0;
@@ -940,12 +955,12 @@ test('new chat uses a directory dialog and preserves the newly selected thread',
   const root = dom(t); let started;
   const api = { ...client, start: async value => { started = value; return { thread: { ...meta, id: 'new' }, presence: { owned: true, resumeSafe: true } }; } };
   await act(async () => root.render(h(Panel, { client: api })));
-  await act(async () => document.querySelector('.cp-new-chat').click());
+  await click('在 Example project 中新建聊天');
   const dialog = document.querySelector('[role="dialog"]');
   assert.ok(dialog);
   await change(dialog.querySelector('input'), '/example/new-project');
   await act(async () => dialog.querySelector('form').dispatchEvent(new window.Event('submit', { bubbles: true, cancelable: true })));
-  assert.deepEqual(started, { cwd: '/example/new-project' });
+  assert.deepEqual(started, { cwd: '/example/new-project', projectId: 'project-a' });
   assert.equal(document.querySelector('[role="dialog"]'), null);
   assert.ok(document.querySelector('textarea'));
 });
@@ -1107,7 +1122,7 @@ test('sidebar disclosures close on outside interaction and Escape while inner in
   const filter = document.querySelector('summary[aria-label="筛选聊天"]');
   const connection = document.querySelector('summary[aria-label="连接与运行时"]');
   assert.ok(filter.closest('.cp-sidebar-top'));
-  assert.match(document.querySelector('.cp-side').textContent, /Codex/);
+  assert.doesNotMatch(document.querySelector('.cp-side').textContent, /Codex · 已连接/);
   assert.doesNotMatch(document.querySelector('.cp-side').textContent, /聊天导航/);
   await act(async () => filter.click());
   await act(async () => filter.parentElement.querySelector('select').click());
@@ -1214,4 +1229,80 @@ test('turn measurement disconnects ResizeObservers under React 18', async t => {
   assert.ok(created>0);
   await act(async()=>root.render(null));
   assert.equal(disconnected,created);
+});
+
+test('desk status views reveal folded projects and closing a tab keeps its draft', async t => {
+  const root = dom(t);
+  const own = { owned:true, resumeSafe:true };
+  const api = {
+    ...client,
+    list: async () => ({ navigation, data: [
+      { ...meta, title:'active', presence:{ ...own, running:true } },
+      { ...meta, id:'t2', title:'review', presence:own, readState:{firstUnread:'msg'} },
+      { ...meta, id:'t3', title:'idle', presence:own },
+    ] }),
+    read: async ({threadId}) => ({...meta,id:threadId,presence:own}),
+  };
+  await act(async () => root.render(h(Panel, { client:api })));
+  const titles = () => [...document.querySelectorAll('.cp-thread-title')].map(el => el.textContent);
+  assert.equal(document.querySelectorAll('.cp-task').length,3);
+  await click('Example project');
+  assert.deepEqual(titles(),[]);
+  await click('运行中');
+  assert.deepEqual(titles(),['active']);
+  await click('待处理');
+  assert.deepEqual(titles(),['review']);
+  await click('全部');
+  await act(async () => document.querySelector('.cp-task:last-child').click());
+  await change(document.querySelector('textarea'),'keep me');
+  const title = document.querySelector('.cp-thread.selected .cp-thread-title').textContent;
+  await act(async () => document.querySelectorAll('.cp-thread')[2].click());
+  assert.equal(document.querySelectorAll('.cp-tab').length,2);
+  await act(async () => document.querySelector('.cp-tab button').click());
+  assert.equal(document.querySelector('textarea').value,'keep me');
+  await click('关闭标签 · '+title);
+  assert.equal(document.querySelector('.cp-tabs'),null);
+  await act(async () => document.querySelectorAll('.cp-thread')[1].click());
+  assert.equal(document.querySelector('textarea').value,'keep me');
+});
+
+test('handoff keeps the latest task with its answer when progress messages intervene', async () => {
+  const { handoffContent } = await import('../client/components/desk.js');
+  const content = handoffContent([...turns, { items:[
+    { type:'userMessage', content:[{type:'text',text:'检查插件'}] },
+    { type:'agentMessage', text:'正在检查' },
+    { type:'agentMessage', text:'检查通过' },
+  ] }]);
+  assert.equal(content.recent, '任务：检查插件\n\n回复：检查通过');
+  assert.equal(content.text,content.recent);
+  assert.ok(content.parts.includes('回复：正在检查'));
+});
+
+test('project row creation, inline balances and all-directory native history work from an empty workspace', async t=>{
+  const root=dom(t);
+  const calls=[];
+  const imported={id:'imported',cwd:'/old',title:'Old task',agentId:'agy'};
+  const api={...client, list:async()=>({data:[]}),rateLimits:async()=>({status:'ready',buckets:[{id:'codex',primary:{usedPercent:24}}],resetCredits:null}),
+    call:async(method,params)=>{
+      calls.push([method,params]);
+      if(method==='project.list')return {projects:[],sections:[],revision:0};
+      if(method==='agents.catalog')return [{id:'agy',available:true,name:'Antigravity'}];
+      if(method==='agents.usage')return {rows:[{name:'Pro',remaining:43}]};
+      if(method==='agents.list')return calls.some(([name])=>name==='agents.import')?[imported]:[];
+      if(method==='agents.discover')return {rows:[{title:'Old task',key:'short-lived',cwd:'/old'}]};
+      if(method==='agents.import')return {threadId:imported.id};
+      if(method==='agents.read')return {...imported,turns:[]};
+      throw Error(method);
+    }};
+  await act(async()=>root.render(h(Panel,{client:api})));
+  assert.equal(document.querySelector('.cp-new-chat,.cp-connection-label,.cp-launch'),null);
+  assert.match(document.querySelector('.cp-usage-strip').textContent,/76%.*Antigravity.*43%/);
+  await click('新建项目');
+  assert.ok(document.querySelector('.cp-project-dialog'));
+  await click('关闭');
+  await click('原生会话');
+  assert.ok(calls.find(([method,p])=>method==='agents.discover' && p.allDirectories && !p.cwd));
+  await act(async()=>document.querySelector('.cp-history-row').click());
+  assert.equal(document.querySelector('.cp-chat-heading h2').textContent,imported.title);
+  assert.equal(document.querySelector('.cp-history'),null);
 });

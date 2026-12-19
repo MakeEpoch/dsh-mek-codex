@@ -22,6 +22,9 @@ function fallbackDecision(available) {
   return null;
 }
 
+const PERMISSION_METHOD = 'item/permissions/requestApproval';
+const PERMISSION_CHOICES = ['grant_turn', 'grant_session', 'decline'];
+
 export function createApprovals(runtime, hub, timeoutMs = APPROVAL_TIMEOUT_MS) {
   return {
     pending: new Map(),
@@ -33,12 +36,13 @@ export function createApprovals(runtime, hub, timeoutMs = APPROVAL_TIMEOUT_MS) {
         hub.push('approval/refused', { method, threadId, at: Date.now(), reason: 'not-owner' });
         return;
       }
-      if (!['item/commandExecution/requestApproval', 'item/fileChange/requestApproval'].includes(method)) {
+      if (!['item/commandExecution/requestApproval', 'item/fileChange/requestApproval', PERMISSION_METHOD].includes(method)) {
         runtime.respondError(id, -32601, `Unsupported server request: ${method}`);
         hub.push('approval/refused', { method, threadId, reason: 'unsupported-request' });
         return;
       }
-      const available = normalizeAvailable(params?.availableDecisions);
+      const permissionRequest = method === PERMISSION_METHOD;
+      const available = permissionRequest ? PERMISSION_CHOICES : normalizeAvailable(params?.availableDecisions);
       const requestId = `apr_${++this.seq}_${Date.now().toString(36)}`;
       const request = {
         requestId,
@@ -51,6 +55,7 @@ export function createApprovals(runtime, hub, timeoutMs = APPROVAL_TIMEOUT_MS) {
         cwd: params?.cwd ?? null,
         changes: params?.changes ?? null,
         reason: params?.reason ?? null,
+        permissions: permissionRequest ? params?.permissions ?? {} : null,
         available,
         requestedAt: Date.now(),
       };
@@ -68,7 +73,14 @@ export function createApprovals(runtime, hub, timeoutMs = APPROVAL_TIMEOUT_MS) {
       }
       this.pending.delete(requestId);
       clearTimeout(request.timer);
-      runtime.respond(request.transportId, { decision });
+      if (request.method === PERMISSION_METHOD) {
+        runtime.respond(request.transportId, {
+          permissions: decision === 'decline' ? {} : request.permissions ?? {},
+          scope: decision === 'grant_session' ? 'session' : 'turn',
+        });
+      } else {
+        runtime.respond(request.transportId, { decision });
+      }
       hub.push('approval/resolved', { requestId, threadId: request.threadId, decision, reason });
       return { requestId, decision };
     },

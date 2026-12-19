@@ -182,6 +182,7 @@ export function installProjects(ctx, handlers, projects, registry, sessions, cod
       const page = await engine.service.directories(cursor);
       for (const dir of page.dirs) if (typeof dir === 'string' && isAbsolute(dir)) dirs.add(dir);
       nextCursor = page.cursor;
+      warning = page.warning;
     } catch (err) {
       warning = err.message;
     }

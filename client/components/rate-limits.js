@@ -33,22 +33,22 @@ function creditsLabel(credits) {
   return credits.hasCredits ? '有可用 Credits' : '—';
 }
 
-function WindowLimit({ window, secondary = false }) {
+function WindowLimit({ window, secondary = false, compact }) {
   const percent = remaining(window);
   const label = windowLabel(window, secondary);
   return h('div', { className: 'cp-quota-window' },
-    h('div', { className: 'cp-quota-line' }, h('span', null, label), h('strong', null, `剩余 ${percent}%`)),
+    h('div', { className: 'cp-quota-line' }, h('span', null, label), h('strong', null, compact ? percent+'%' : `剩余 ${percent}%`)),
     h('div', { className: 'cp-quota-meter', role: 'meter', 'aria-label': `${label}剩余比例`, 'aria-valuemin': 0, 'aria-valuemax': 100,
       'aria-valuenow': percent, style: { '--cp-quota-value': `${percent}%` } }),
     window.resetsAt ? h('time', { dateTime: new Date(window.resetsAt * 1000).toISOString() },
       `${resetFormat.format(window.resetsAt * 1000)} 重置`) : null);
 }
 
-function QuotaBucket({ bucket, titled }) {
+function QuotaBucket({ bucket, titled, compact }) {
   return h('section', { className: 'cp-quota-bucket' },
     titled ? h('h4', null, bucket.name || (bucket.id === 'codex' ? 'Codex' : bucket.id)) : null,
-    bucket.primary ? h(WindowLimit, { window: bucket.primary }) : null,
-    bucket.secondary ? h(WindowLimit, { window: bucket.secondary, secondary: true }) : null,
+    bucket.primary ? h(WindowLimit, { window: bucket.primary, compact }) : null,
+    bucket.secondary ? h(WindowLimit, { window: bucket.secondary, secondary: true, compact }) : null,
     bucket.credits ? h('div', { className: 'cp-quota-line cp-quota-credits' }, h('span', null, 'Credits'), h('strong', null, creditsLabel(bucket.credits))) : null);
 }
 
@@ -141,7 +141,7 @@ function ResetCards({ client, onBack, onUpdated }) {
             onClick: () => { setSelected(card); setMessage(''); } }, card.canRedeem ? '使用重置额度' : '暂不可用')))));
 }
 
-export function RateLimits({ client, sharedEvents, connected, menuName }) {
+export function RateLimits({ client, sharedEvents, connected, menuName, inline, compact, revision }) {
   const [snapshot, setSnapshot] = useState(empty);
   const [refreshing, setRefreshing] = useState(false);
   const [failed, setFailed] = useState(false);
@@ -203,6 +203,7 @@ export function RateLimits({ client, sharedEvents, connected, menuName }) {
     };
   }, [connected, load, sharedEvents, supported]);
 
+  useEffect(()=>{ if (revision) void load(); },[revision,load]);
   if (!supported) return null;
   const buckets = connected ? snapshot.buckets : [];
   const withWindows = buckets.filter(bucket => bucket.primary || bucket.secondary);
@@ -226,6 +227,20 @@ export function RateLimits({ client, sharedEvents, connected, menuName }) {
     setSnapshot(next);
   };
   const cardsOpen = showCards && connected && canViewCards;
+  const inlineDetails = h('section', null,
+    h('strong', null, 'Codex', plan ? ' · ' + plan : ''),
+    message && h('small', { role: 'status' }, message),
+    ...buckets.map(bucket => h(QuotaBucket, { key: bucket.id, bucket, compact: true, titled: buckets.length > 1 || bucket.id !== 'codex' })),
+    connected && snapshot.resetCredits != null && h('button', { className: 'cp-link', disabled: !canViewCards, onClick: () => setShowCards(true) }, '额度重置卡 · ' + snapshot.resetCredits),
+    cardsOpen && h(ResetCards, { client, onBack: () => setShowCards(false), onUpdated: updateAfterReset }));
+  if (compact) return h(DisclosurePopover, {
+    className: 'cp-compact-quota',
+    summary: { 'aria-label': 'Codex额度', title: quotaLabel ?? 'Codex额度', className: 'cp-compact-usage-trigger' },
+    trigger: h(React.Fragment, null,
+      h('span', { className: 'cp-agent-quota-icon', 'data-agent': 'codex' }, h('span', { className: 'cp-codex-dot' }, 'S')),
+      h('span', { className: 'cp-compact-percent' }, percent == null ? '–' : `${percent}%`)),
+  }, h('div', { className: 'cp-popover cp-usage-detail' }, inlineDetails));
+  if (inline) return inlineDetails;
   return h(DisclosurePopover, { className: 'cp-rate-limits', name: menuName, onClose: () => setShowCards(false),
     summary: { 'aria-label': quotaLabel ? `Codex 额度，${quotaLabel}` : 'Codex 额度', title: quotaLabel ?? 'Codex 额度' },
     trigger: h(QuotaRing, { connected, percent }) },

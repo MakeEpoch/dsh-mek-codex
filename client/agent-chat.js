@@ -1,3 +1,4 @@
+import { ChatHeading, taskState } from './components/desk.js';
 import React, { useEffect, useRef, useState } from 'react';
 import { AgentComposer } from './components/agent-controls.js';
 import { FileContext } from './file-context.js';
@@ -45,7 +46,7 @@ function turn(run) {
   };
 }
 
-export function AgentChat({ client, row, toggle, draft = '', images = [], save, refresh, handoff, workspace }) {
+export function AgentChat({ client, row, toggle, draft = '', images = [], save, refresh, home, handoff, workspace }) {
   const [info, setInfo] = useState(null);
   const [older, setOlder] = useState(null);
   const [fileTarget, setFileTarget] = useState(null);
@@ -149,14 +150,11 @@ export function AgentChat({ client, row, toggle, draft = '', images = [], save, 
         { className: 'cp-icon-btn', 'aria-label': '切换聊天列表', onClick: toggle },
         h(Icon, { name: 'sidebar' }),
       ),
-      h(
-        'div',
-        { className: 'cp-chat-heading' },
-        h('h2', null, row.title),
-        h('span', { title: row.cwd }, row.cwd.split('/').at(-1)),
-      ),
-      h('span', { className: 'cp-spacer' }),
-      h('small', { className: 'cp-engine' }, row.agentId),
+      h(ChatHeading, {
+        title:row.title, cwd:row.cwd, agent:row.agentId, home,
+        state:taskState(row, row.running || info?.running) || (info && !info.owned ? '只读' : ''),
+        handoff:handoff && messages.length ? () => handoff(messages.map(turn)) : null,
+      }),
       h(
         DisclosurePopover,
         { summary: { 'aria-label': '会话操作' }, trigger: h(Icon, { name: 'more' }) },
@@ -253,7 +251,7 @@ export function AgentChat({ client, row, toggle, draft = '', images = [], save, 
           ? h(
               'div',
               { className: 'cp-readonly-banner' },
-              info.resumable === false ? '此引擎不支持续聊，请接力到新会话。' : '只读预览',
+              info.missingDirectory ? '原目录已不存在，接力时请选择新的工作目录。' : info.resumable === false ? '此引擎不支持续聊，请接力到新会话。' : '只读预览',
               info.resumable !== false &&
                 h(
                   'button',

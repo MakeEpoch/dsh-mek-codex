@@ -1,6 +1,11 @@
 import React from 'react';
 const h = React.createElement;
 const paths = {
+  history: 'M3 11a9 9 0 1 1 2 7M3 5v6h6M12 7v5l3 2',
+  refresh: 'M20 11a8 8 0 0 0-14.8-3M4 5v4h4M4 13a8 8 0 0 0 14.8 3M20 19v-4h-4',
+  desk: 'M4 4h6v6H4zM14 4h6v6h-6zM4 14h6v6H4zM14 14h6v6h-6z',
+  branch: 'M6 3v12m0 0c0-5 12-2 12-8M9 18a3 3 0 1 1-6 0 3 3 0 0 1 6 0M21 5a3 3 0 1 1-6 0 3 3 0 0 1 6 0',
+  handoff: 'M4 8h16l-4-4M20 16H4l4 4',
   folder: 'M3 7V5a1 1 0 0 1 1-1h5l2 2h9a1 1 0 0 1 1 1v12H3V7Z M3 9h18',
   file: 'M6 3h8l4 4v14H6V3ZM14 3v5h4M9 12h6M9 16h6',
   archive: 'M4 4h16v4H4V4ZM6 8v12h12V8M10 12h4',

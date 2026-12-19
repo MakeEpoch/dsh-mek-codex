@@ -45,4 +45,6 @@ export const DECISION_LABELS = {
   cancel: '拒绝并中断',
   acceptWithExecpolicyAmendment: '批准并记住规则',
   applyNetworkPolicyAmendment: '应用网络策略',
+  grant_turn: '允许本轮',
+  grant_session: '允许本会话',
 };
