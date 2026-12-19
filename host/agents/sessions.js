@@ -1,6 +1,6 @@
 import { findAgent, managedBin } from './install.js';
 import { executable as installed } from './executable.js';
-import { discover, importTurns, directories } from './history.js';
+import { discover, importTurns, directories, historySpec } from './history.js';
 import { randomUUID } from 'node:crypto';
 import { chmodSync, realpathSync, statSync } from 'node:fs';
 import { isAbsolute, join } from 'node:path';
@@ -19,6 +19,14 @@ const builtins = [
   { id: 'gemini', name: 'Gemini CLI', command: 'gemini', args: ['--acp'] },
   { id: 'pi', name: 'Pi', command: 'pi-acp', args: [] },
 ];
+
+function directoryMissing(path) {
+  try {
+    return !statSync(path).isDirectory();
+  } catch {
+    return true;
+  }
+}
 
 export function createSessions(registry, dir, config = {}, projects) {
   const db = new DatabaseSync(join(dir, 'agents.sqlite'));
@@ -255,7 +263,7 @@ export function createSessions(registry, dir, config = {}, projects) {
       },
     };
     try {
-      conn.proc = (s.agentId === 'claude' ? claude : acp)(spec, s, events);
+      conn.proc = (s.agentId === 'claude' ? claude : acp)(historySpec(spec, s), s, events);
       const info = await conn.proc.open();
       if (!valid()) throw new Error('连接已关闭');
       Object.assign(s, info);
@@ -277,17 +285,24 @@ export function createSessions(registry, dir, config = {}, projects) {
       [...sessions.values()].find((s) => s.agentId === agentId && s.nativeId === nativeId);
     const service = {
       directories: (cursor) => directories(spec, cursor),
-      async discover({ cwd, cursor }) {
-        if (!isAbsolute(cwd) || !statSync(cwd).isDirectory()) throw badRequest('目录不存在');
-        cwd = realpathSync(cwd);
+      async discover({ cwd, cursor, allDirectories }) {
+        if (allDirectories === true) cwd = null;
+        else {
+          if (!cwd || !isAbsolute(cwd) || !statSync(cwd).isDirectory()) throw badRequest('目录不存在');
+          cwd = realpathSync(cwd);
+        }
         const page = await discover(spec, cwd, cursor);
         const rows = page.rows.map((item) => {
           const key = randomUUID();
-          candidates.set(key, { item, cwd, expires: Date.now() + 600000 });
-          if (candidates.size > 500) candidates.delete(candidates.keys().next().value);
-          return { key, title: item.title, updatedAt: item.updatedAt, known: Boolean(existing(item.nativeId)) };
+          candidates.set(key, { item, cwd: item.cwd, expires: Date.now() + 600000 });
+          if (candidates.size > 2000) candidates.delete(candidates.keys().next().value);
+          const missing = directoryMissing(item.cwd);
+          return {
+            key, cwd: item.cwd, missing, desktop: item.desktop, title: item.title,
+            updatedAt: item.updatedAt, known: Boolean(existing(item.nativeId)),
+          };
         });
-        return { rows, cursor: page.cursor };
+        return { rows, cursor: page.cursor, warning: page.warning };
       },
       async import({ key }) {
         const candidate = candidates.get(key);
@@ -295,7 +310,9 @@ export function createSessions(registry, dir, config = {}, projects) {
         const { item, cwd } = candidate;
         const known = existing(item.nativeId);
         if (known) return { threadId: known.id };
-        const turns = await importTurns(spec, cwd, item);
+        const missing = directoryMissing(cwd);
+        const turns = await importTurns(spec, cwd, { ...item, missing });
+        if (!turns.length) throw badRequest('未收到可回放的历史消息，未创建空会话');
         const raced = existing(item.nativeId);
         if (raced) return { threadId: raced.id };
         if (closed) throw badRequest('连接已关闭');
@@ -310,7 +327,9 @@ export function createSessions(registry, dir, config = {}, projects) {
           started: true,
           status: 'idle',
           updatedAt: item.updatedAt,
-          resumable: true,
+          ...(item.desktop && { desktop: true }),
+          ...(missing && { missingDirectory: true }),
+          resumable: !missing,
         };
         save(
           s,

@@ -207,7 +207,7 @@ export function AgentComposer({ info, client, draft, save, images, busy, setBusy
         rows: 3,
         maxLength: 32000,
         'aria-label': '输入消息',
-        placeholder: commands.length ? '描述任务，输入 / 选择命令，Enter 发送' : '描述任务，Enter 发送',
+        placeholder: running ? '任务运行中，可排队发送下一条…' : commands.length ? '描述任务，输入 / 选择命令' : '描述任务…',
         onChange: (e) => {
           const text = e.target.value;
           save(text, images);

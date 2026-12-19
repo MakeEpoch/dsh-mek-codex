@@ -68,6 +68,20 @@ test('missing availableDecisions retains explicit accept and refuse controls', t
   assert.deepEqual(approvals.snapshot()[0].available, ['accept', 'acceptForSession', 'decline', 'cancel']);
   assert.equal(approvals.snapshot()[0].transportId, undefined);
 });
+test('permission requests render choices and return the granted permission profile', t => {
+  const { approvals, replies } = setup(t);
+  approvals.handleServerRequest(1, 'item/permissions/requestApproval', {
+    threadId: 't1', turnId: 'turn-1', itemId: 'item-1', cwd: '/work',
+    permissions: { fileSystem: { write: ['/work'] }, network: { enabled: true } },
+  });
+  const request = approvals.snapshot()[0];
+  assert.deepEqual(request.available, ['grant_turn', 'grant_session', 'decline']);
+  approvals.decide(request.requestId, 'grant_session');
+  assert.deepEqual(replies[0].result, [1, {
+    permissions: { fileSystem: { write: ['/work'] }, network: { enabled: true } },
+    scope: 'session',
+  }]);
+});
 test('concurrent sends invoke turn/start once and uncertainty blocks retries', async t => {
   const { handlers, runtime } = setup(t);
   let resolve, count = 0;

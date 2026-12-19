@@ -24,7 +24,7 @@ export function Composer({ client, threadId, draft, setDraft, attachments, setAt
       attachments.length ? h('div', { className: 'cp-attachments cp-draft-attachments' }, attachments.map(image => h(ImageAttachment, { key: image.path, ...image,
         onRemove: () => setAttachments(previous => previous.filter(item => item.path !== image.path)) }))) : null,
       h('textarea', {
-        value: draft, 'aria-label': '消息', placeholder: running ? '继续补充要求…' : '与 Codex 协作',
+        value: draft, 'aria-label': '消息', placeholder: running ? '补充当前任务，或排队发送下一条…' : '描述任务，或粘贴图片…',
         onChange: event => setDraft(event.target.value),
         onPaste: event => {
           const images = [...(event.clipboardData?.files ?? [])].filter(item => item.type.startsWith('image/'));
@@ -56,5 +56,7 @@ export function Composer({ client, threadId, draft, setDraft, attachments, setAt
         running && hasContent ? h('button', { className: 'cp-icon-btn', onClick: onSteer, disabled: busy || voice.active, 'aria-label': '发送补充', title: '发送补充' }, h(Icon, { name: 'arrow', size: 19 })) : null,
         running ? h('button', { className: 'cp-send', onClick: onInterrupt, disabled: busy, 'aria-label': '中断', title: '中断当前执行' }, h(Icon, { name: 'stop', size: 17 }))
           : h('button', { className: 'cp-send', onClick: onSend, disabled: busy || voice.active || blocked || !hasContent, 'aria-label': '发送', title: '发送' }, h(Icon, { name: 'arrow', size: 20 })))),
-    h('p', { className: 'cp-composer-hint' }, running ? 'Enter 发送补充 · Shift + Enter 换行' : 'Enter 发送 · Shift + Enter 换行'));
+    (running || queueCount > 0) && h('div', { className: 'cp-composer-hint' },
+      running && h('button', { className:'cp-link', disabled: busy || !hasContent || voice.active, onClick:onQueue }, '排队发送'),
+      h('button', { className:'cp-link', onClick:onQueueList }, '查看队列', queueCount ? ' · ' + queueCount : '')));
 }

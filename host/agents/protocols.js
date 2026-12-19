@@ -46,7 +46,7 @@ export function acp(spec, session, events) {
   const peer = new RpcPeer((frame) => proc.write({ jsonrpc: '2.0', ...frame }));
   const proc = processLines(
     spec,
-    session.cwd,
+    session.launchDirectory || session.cwd,
     spec.args,
     (line) => peer.onLine(line),
     (err) => {
@@ -130,11 +130,11 @@ export function acp(spec, session, events) {
     );
   });
   return {
-    async list(cursor, allDirectories = false) {
+    async list(cursor, allDirectories = false, dirsOnly = allDirectories) {
       const hello = await peer.request('initialize', { protocolVersion: 1, clientCapabilities: {} });
       if (
         !hello.agentCapabilities?.sessionCapabilities?.list ||
-        (!allDirectories && !hello.agentCapabilities?.loadSession)
+        (!dirsOnly && !hello.agentCapabilities?.loadSession)
       )
         throw new Error('该 ACP 不支持列出并恢复历史');
       return request('session/list', {

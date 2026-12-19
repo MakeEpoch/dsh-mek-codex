@@ -1,3 +1,4 @@
+import { agentLabel } from './desk.js';
 import React, { useState, useEffect, useRef, useMemo } from 'react';
 const h = React.createElement;
 import { sourceLabel, formatTime, lowerBound } from '../helpers.js';
@@ -5,7 +6,7 @@ import { Icon } from './icon.js';
 
 const GROUP_HEIGHT = 36;
 const SECTION_HEIGHT = 28;
-const THREAD_HEIGHT = 32;
+const THREAD_HEIGHT = 51;
 const PAGINATION_HEIGHT = 42;
 
 function RunningIndicator({ label = '进行中' }) {
@@ -26,10 +27,13 @@ export function ThreadRow({ thread, selected, running, occupied, onSelect, stand
   return h('div', { className: 'cp-thread-row' },
     h('button', {
       type: 'button', className: `cp-thread${standalone ? ' cp-thread-standalone' : ''}${selected ? ' selected' : ''}`, onClick: () => onSelect(thread.id),
+      'data-state':thread.state, 'aria-label':[thread.title,agentLabel(thread.agentId),thread.state].filter(Boolean).join(' · '),
       'aria-current': selected ? 'page' : undefined,
       title: `${thread.title}\n${thread.cwd} · ${sourceLabel(thread.sourceKind)} · ${formatTime(thread.updatedAt)}${unread ? ' · 待阅读' : ''}${occupied ? ' · 可能被其他客户端使用' : ''}`,
-    }, h('span', { className: 'cp-thread-title' }, h('small', { className: 'cp-engine', 'data-engine': thread.agentId || 'codex', 'aria-label': thread.agentId || 'Codex' }), thread.title),
-      thread.status === 'waiting-approval' ? h('strong', { title: '待审批' }, '待批') : ['failed', 'unknown'].includes(thread.status) ? h('strong', { title: '请核对执行结果' }, '!') : null,
+    }, h('span', { className:'cp-thread-info' },
+      h('span', { className: 'cp-thread-title' }, thread.title),
+      h('small', { className:'cp-thread-meta', 'data-engine':thread.agentId || 'codex',
+        'data-label':[agentLabel(thread.agentId), thread.state, formatTime(thread.updatedAt)].filter(Boolean).join(' · ') })),
       running ? h(RunningIndicator, { label: '运行中' }) : unread ? h(UnreadIndicator)
         : occupied ? h('span', { className: 'cp-occupied-dot', title: '可能被其他客户端使用' }) : null),
     canPin || onArchive ? h('div', { className: 'cp-thread-tools' },
@@ -38,7 +42,7 @@ export function ThreadRow({ thread, selected, running, occupied, onSelect, stand
       onArchive ? action(archiveLabel, archived ? 'unarchive' : 'archive', () => onArchive(thread.id, archived)) : null) : null);
 }
 
-export function SessionRows({ rows, selectedId, selectedProjectId, menuProjectId, runningOf, occupiedOf, onSelect, onNewInProject, onProjectActions, onPin, onArchive, onMove, archived, canCreate, hasMore, loadingMore, paginationPaused, paginationError, onLoadMore, resetKey }) {
+export function SessionRows({ rows, selectedId, selectedProjectId, menuProjectId, runningOf, occupiedOf, onSelect, onAddProject, onNewInProject, onProjectActions, onPin, onArchive, onMove, archived, canCreate, hasMore, loadingMore, paginationPaused, paginationError, onLoadMore, resetKey, showAll }) {
   const [folded, setFolded] = useState({});
   const [expanded, setExpanded] = useState({});
   const recent = rows.find(row => row.kind === 'section' && row.cwd === 'section:chats');
@@ -61,14 +65,14 @@ export function SessionRows({ rows, selectedId, selectedProjectId, menuProjectId
       if (row.standalone) { visible.push(row); group = null; continue; }
       if (folded[group?.cwd] ?? group?.defaultCollapsed) continue;
       count++;
-      if (count <= 5 || expanded[group?.cwd] || resetKey.split('|')[0]) visible.push(row);
+      if (count <= 5 || expanded[group?.cwd] || showAll) visible.push(row);
       else {
         if (count === 6) visible.push({ kind: 'more', cwd: group.cwd, count: group.count - 5 });
         if (row.thread.id === selectedId) visible.push(row);
       }
     }
     return visible;
-  }, [rows, folded, expanded, resetKey, selectedId]);
+  }, [rows, folded, expanded, showAll, selectedId]);
   const containerRef = useRef(null);
   const [scrollTop, setScrollTop] = useState(0);
   const [viewport, setViewport] = useState(480);
@@ -127,10 +131,11 @@ export function SessionRows({ rows, selectedId, selectedProjectId, menuProjectId
           'div',
           { key: row.kind === 'thread' ? `t:${row.thread.id}` : `${row.kind}:${row.cwd}`, className: 'cp-list-row', style: { top, height } },
           row.kind === 'section'
-            ? row.collapsible
+            ? h('div',{className:'cp-section-line'},row.collapsible
               ? h('button', { type: 'button', className: 'cp-nav-section cp-nav-section-toggle', 'aria-expanded': !(folded[row.cwd] ?? row.defaultCollapsed), onClick: () => setFolded(previous => ({ ...previous, [row.cwd]: !(previous[row.cwd] ?? row.defaultCollapsed) })) },
                   row.label, h(Icon, { name: 'chevron', size: 12, className: (folded[row.cwd] ?? row.defaultCollapsed) ? '' : 'cp-rotated' }))
-              : h('div', { className: 'cp-nav-section' }, row.label)
+              : h('div', { className: 'cp-nav-section' }, row.label),
+              onAddProject && row.cwd==='section:projects' && h('button',{className:'cp-icon-btn','aria-label':'新建项目',title:'新建或导入项目',onClick:onAddProject},h(Icon,{name:'plus',size:16})))
             : row.kind === 'empty' ? h('div', { className: 'cp-project-empty' }, hasMore ? '继续加载历史聊天以查看' : '暂无匹配的聊天')
             : row.kind === 'group'
             ? h('div', { className: `cp-group-row${row.projectId && row.projectId === selectedProjectId ? ' current-project' : ''}${row.projectId && row.projectId === menuProjectId ? ' menu-open' : ''}` },
