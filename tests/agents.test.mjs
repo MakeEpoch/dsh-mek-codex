@@ -45,6 +45,20 @@ test('a late subscriber replays current metadata for new and updated sessions wi
   for (const key of ['turns', 'approval', 'nativeId']) assert.equal(key in snapshot[first.threadId], false);
 });
 
+test('agent enabled settings are backend-persisted and default to disabled', async (t) => {
+  const { state, open } = setup(t);
+  assert.equal(state.agentEnabled('demo'), false);
+  assert.deepEqual(state.setAgentEnabled('demo', true), { agentId: 'demo', enabled: true });
+  assert.equal(state.agentEnabled('demo'), true);
+  state.close();
+  const fresh = open();
+  try {
+    assert.equal(fresh.state.agentEnabled('demo'), true);
+  } finally {
+    fresh.state.close();
+  }
+});
+
 export function setup(t) {
   const dir = mkdtempSync(join(tmpdir(), 'mek-agents-'));
   const states = [];

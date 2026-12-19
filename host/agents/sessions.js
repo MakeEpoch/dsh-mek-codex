@@ -33,6 +33,7 @@ export function createSessions(registry, dir, config = {}, projects) {
   chmodSync(join(dir, 'agents.sqlite'), 0o600);
   db.exec(`CREATE TABLE IF NOT EXISTS sessions (id TEXT PRIMARY KEY, data TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS runs (session TEXT, request TEXT, id TEXT PRIMARY KEY, data TEXT NOT NULL, UNIQUE(session, request));
+    CREATE TABLE IF NOT EXISTS agent_settings (agent TEXT PRIMARY KEY, enabled INTEGER NOT NULL);
     CREATE INDEX IF NOT EXISTS by_session ON runs(session);
     UPDATE runs SET data=json_set(data,'$.status','unknown') WHERE json_extract(data,'$.status')='running';`);
   const sessions = new Map(
@@ -83,6 +84,16 @@ export function createSessions(registry, dir, config = {}, projects) {
     const s = sessions.get(threadId);
     if (!s || s.agentId !== agentId || closed) throw badRequest('会话不存在');
     return s;
+  }
+  function agentEnabled(agentId) {
+    const row = db.prepare('SELECT enabled FROM agent_settings WHERE agent=?').get(agentId);
+    return row ? row.enabled === 1 : false;
+  }
+  function setAgentEnabled(agentId, enabled) {
+    registry.get(agentId);
+    db.prepare('INSERT INTO agent_settings(agent, enabled) VALUES(?, ?) ON CONFLICT(agent) DO UPDATE SET enabled=excluded.enabled')
+      .run(agentId, enabled ? 1 : 0);
+    return { agentId, enabled: Boolean(enabled) };
   }
   function summary(s) {
     const conn = live.get(s.id);
@@ -581,6 +592,8 @@ export function createSessions(registry, dir, config = {}, projects) {
   return {
     list: () => [...sessions.values()].map(summary),
     summary: (id) => (sessions.has(id) ? summary(sessions.get(id)) : null),
+    agentEnabled,
+    setAgentEnabled,
     subscribe(fn) {
       listeners.add(fn);
       return () => listeners.delete(fn);

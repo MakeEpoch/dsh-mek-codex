@@ -15,6 +15,7 @@ import { TurnBlock, TurnList } from '../client/components/turns.js';
 import { createListCache } from '../client/list-cache.js';
 import { useSessionList } from '../client/hooks/use-session-list.js';
 import { useConversationSync, mergeRecentTurns } from '../client/hooks/use-conversation-sync.js';
+import { preferredAgent } from '../client/hooks/use-agents.js';
 import { threadTopic } from '../shared/thread-events.js';
 
 const h = React.createElement;
@@ -1120,19 +1121,17 @@ test('sidebar disclosures close on outside interaction and Escape while inner in
   const root = dom(t);
   await act(async () => root.render(h(Panel, { client })));
   const filter = document.querySelector('summary[aria-label="筛选聊天"]');
-  const connection = document.querySelector('summary[aria-label="连接与运行时"]');
   assert.ok(filter.closest('.cp-sidebar-top'));
+  assert.equal(document.querySelector('summary[aria-label="连接与运行时"]'), null);
   assert.doesNotMatch(document.querySelector('.cp-side').textContent, /Codex · 已连接/);
   assert.doesNotMatch(document.querySelector('.cp-side').textContent, /聊天导航/);
   await act(async () => filter.click());
   await act(async () => filter.parentElement.querySelector('select').click());
   assert.equal(filter.parentElement.open, true);
-  await act(async () => connection.click());
-  assert.equal(filter.parentElement.open, false);
-  assert.equal(connection.parentElement.open, true);
+  assert.equal(filter.parentElement.open, true);
   await act(async () => document.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true })));
-  assert.equal(connection.parentElement.open, false);
-  assert.equal(document.activeElement, connection);
+  assert.equal(filter.parentElement.open, false);
+  assert.equal(document.activeElement, filter);
 });
 test('execution output is collapsed and Markdown renders code and tables safely', async t => {
   const { TurnBlock } = await import('../client/components/turns.js');
@@ -1266,6 +1265,26 @@ test('desk status views reveal folded projects and closing a tab keeps its draft
   assert.equal(document.querySelector('textarea').value,'keep me');
 });
 
+test('Cmd or Ctrl W closes the active session before the browser', async t => {
+  const root = dom(t);
+  const own = { owned:true, resumeSafe:true };
+  const api = {
+    ...client,
+    list: async () => ({ navigation, data: [
+      { ...meta, id:'t1', title:'first', presence:own },
+      { ...meta, id:'t2', title:'second', presence:own },
+    ] }),
+    read: async ({threadId}) => ({...meta,id:threadId,presence:own}),
+  };
+  await act(async () => root.render(h(Panel, { client:api })));
+  await act(async () => document.querySelectorAll('.cp-thread')[0].click());
+  await act(async () => document.querySelectorAll('.cp-thread')[1].click());
+  const event = new window.KeyboardEvent('keydown', { key:'w', ctrlKey:true, bubbles:true, cancelable:true });
+  await act(async () => window.dispatchEvent(event));
+  assert.equal(event.defaultPrevented, true);
+  assert.equal(document.querySelectorAll('.cp-thread.selected').length, 1);
+});
+
 test('handoff keeps the latest task with its answer when progress messages intervene', async () => {
   const { handoffContent } = await import('../client/components/desk.js');
   const content = handoffContent([...turns, { items:[
@@ -1286,7 +1305,7 @@ test('project row creation, inline balances and all-directory native history wor
     call:async(method,params)=>{
       calls.push([method,params]);
       if(method==='project.list')return {projects:[],sections:[],revision:0};
-      if(method==='agents.catalog')return [{id:'agy',available:true,name:'Antigravity'}];
+      if(method==='agents.catalog')return [{id:'codex',available:true,enabled:true,name:'Codex'},{id:'agy',available:true,enabled:true,name:'Antigravity'}];
       if(method==='agents.usage')return {rows:[{name:'Pro',remaining:43}]};
       if(method==='agents.list')return calls.some(([name])=>name==='agents.import')?[imported]:[];
       if(method==='agents.discover')return {rows:[{title:'Old task',key:'short-lived',cwd:'/old'}]};
@@ -1305,4 +1324,29 @@ test('project row creation, inline balances and all-directory native history wor
   await act(async()=>document.querySelector('.cp-history-row').click());
   assert.equal(document.querySelector('.cp-chat-heading h2').textContent,imported.title);
   assert.equal(document.querySelector('.cp-history'),null);
+});
+
+test('new chat and handoff only offer enabled available agents and skip a disabled default', async t => {
+  const root = dom(t);
+  const catalog = [
+    { id: 'codex', name: 'Codex', available: true, enabled: true },
+    { id: 'grok', name: 'Grok', available: true, enabled: true },
+    { id: 'claude', name: 'Claude Code', available: true, enabled: false },
+    { id: 'opencode', name: 'OpenCode', available: true, enabled: false },
+    { id: 'gemini', name: 'Gemini CLI', available: true, enabled: false },
+    { id: 'pi', name: 'Pi', available: true, enabled: false },
+    { id: 'agy', name: 'Antigravity', available: true, enabled: true },
+  ];
+  window.localStorage.setItem('mek.default.*', 'claude');
+  assert.equal(preferredAgent('*', catalog), 'codex');
+  const api = {
+    ...client,
+    call: async method => method === 'agents.catalog' ? catalog : method === 'agents.list' ? [] : method === 'project.list' ? navigation : [],
+  };
+  await act(async () => root.render(h(Panel, { client: api })));
+  await click('在 Example project 中新建聊天');
+  const dialog = document.querySelector('[role="dialog"]');
+  const agentChoices = dialog.querySelector('.cp-choices');
+  assert.deepEqual([...agentChoices.querySelectorAll('button')].map(button => button.textContent), ['Codex', 'Grok', 'Antigravity']);
+  assert.equal(agentChoices.querySelector('button[aria-pressed="true"]').textContent, 'Codex');
 });

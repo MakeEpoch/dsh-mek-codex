@@ -1,6 +1,6 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { Dialog } from './components/dialog.js';
-import { preferredAgent, rememberAgent } from './hooks/use-agents.js';
+import { agentEnabled, preferredAgent, rememberAgent, setAgentEnabled } from './hooks/use-agents.js';
 const h = React.createElement;
 
 export function preference(key, fallback = false) {
@@ -31,33 +31,16 @@ function Preference({ label, id, initial }) {
     label,
   );
 }
-function Limit({ row }) {
-  return h(
-    'div',
-    { className: 'cp-usage-line' },
-    h('div', null, h('span', null, row.name), h('b', null, '剩余 ' + row.remaining + '%')),
-    h('progress', { max: 100, value: row.remaining, 'aria-label': row.name + '剩余额度' }),
-    row.reset &&
-      h(
-        'small',
-        null,
-        new Date(row.reset).toLocaleString('zh-CN', {
-          month: 'numeric',
-          day: 'numeric',
-          hour: '2-digit',
-          minute: '2-digit',
-        }) + ' 重置',
-      ),
-  );
-}
 export function AgentSettings({ client, agents, close, workspace, initial = 'agents' }) {
   const { catalog, detect } = agents;
   const [tab, setTab] = useState(initial);
   const [current, setCurrent] = useState(() => preferredAgent('*', catalog));
   const [confirm, setConfirm] = useState(null);
   const [error, setError] = useState('');
-  const [usage, setUsage] = useState({});
   const [copy, setCopy] = useState('');
+  useEffect(() => {
+    if (!catalog.some((a) => a.available && agentEnabled(a) && a.id === current)) setCurrent(preferredAgent('*', catalog));
+  }, [catalog, current]);
   async function install(id, key) {
     setError('');
     try {
@@ -74,16 +57,6 @@ export function AgentSettings({ client, agents, close, workspace, initial = 'age
       setConfirm(null);
     }
   }
-  async function read(id) {
-    setUsage((prev) => ({ ...prev, [id]: { busy: true } }));
-    try {
-      const result = await client.call('agents.usage', { agentId: id });
-      setUsage((prev) => ({ ...prev, [id]: result }));
-    } catch (e) {
-      setUsage((prev) => ({ ...prev, [id]: { note: e.message } }));
-    }
-  }
-  const installed = catalog.filter((a) => a.path || a.available);
   const button = (name, onClick, disabled = false, primary = false) =>
     h('button', { type: 'button', className: 'cp-btn' + (primary ? ' primary' : ''), onClick, disabled }, name);
   return h(
@@ -94,7 +67,6 @@ export function AgentSettings({ client, agents, close, workspace, initial = 'age
       null,
       ...[
         ['agents', 'Agent 管理'],
-        ['usage', '额度'],
         ['defaults', '偏好设置'],
       ].map(([id, name]) =>
         h(
@@ -145,6 +117,21 @@ export function AgentSettings({ client, agents, close, workspace, initial = 'age
                       : '未安装',
               ),
               h('span', { className: 'cp-spacer' }),
+              h('label', { className: 'cp-pref' },
+                h('input', {
+                  type: 'checkbox',
+                  checked: agentEnabled(a),
+                  onChange: async (event) => {
+                    try {
+                      await setAgentEnabled(client, a.id, event.target.checked);
+                      detect();
+                    } catch (e) {
+                      setError(e.message);
+                    }
+                  },
+                }),
+                '启用',
+              ),
               a.installable
                 ? button('安装 ' + a.name, () => install(a.id), a.job?.running, true)
                 : a.available
@@ -191,38 +178,6 @@ export function AgentSettings({ client, agents, close, workspace, initial = 'age
           ),
         ),
       ),
-    tab === 'usage' &&
-      h(
-        React.Fragment,
-        null,
-        h(
-          'div',
-          { className: 'cp-setting-line' },
-          h('small', null, '按需查询当前 CLI 账号，15 秒内复用结果。不修改登录凭据。'),
-          button(
-            '查询全部',
-            () => installed.forEach((a) => read(a.id)),
-            Object.values(usage).some((u) => u.busy),
-          ),
-        ),
-        ...installed.map((a) => {
-          const data = usage[a.id];
-          return h(
-            'section',
-            { key: a.id },
-            h(
-              'div',
-              { className: 'cp-setting-line' },
-              h('strong', null, a.name),
-              h('span', { className: 'cp-spacer' }),
-              data?.at && h('small', null, new Date(data.at).toLocaleTimeString()),
-              button(data?.busy ? '查询中…' : data ? '刷新' : '查询', () => read(a.id), data?.busy),
-            ),
-            data?.note && h('small', { role: 'status' }, data.note),
-            ...(data?.rows || []).map((row, i) => h(Limit, { key: i, row })),
-          );
-        }),
-      ),
     tab === 'defaults' &&
       h(
         React.Fragment,
@@ -242,7 +197,7 @@ export function AgentSettings({ client, agents, close, workspace, initial = 'age
                 rememberAgent('*', e.target.value);
               },
             },
-            ...catalog.filter((a) => a.available).map((a) => h('option', { key: a.id, value: a.id }, a.name)),
+            ...catalog.filter((a) => a.available && agentEnabled(a)).map((a) => h('option', { key: a.id, value: a.id }, a.name)),
           ),
         ),
         h(Preference, { id: 'remember', label: '优先使用项目上次选择的 Agent', initial: true }),

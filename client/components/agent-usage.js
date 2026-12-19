@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { RateLimits } from './rate-limits.js';
 import { DisclosurePopover } from './popover.js';
 import { Icon } from './icon.js';
+import { agentEnabled } from '../hooks/use-agents.js';
 const h = React.createElement;
 
 function displayRows(agent, rows) {
@@ -91,20 +92,21 @@ function AgentUsage({ agent, client, revision }) {
 
 export function SidebarUsage({ client, catalog, connected, sharedEvents, details, children }) {
   const [revision, setRevision] = useState(0);
+  useEffect(() => setRevision((value) => value + 1), [catalog]);
   return h(
     'div',
     { className: 'cp-usage-strip' },
-    h(RateLimits, { client, sharedEvents, connected, compact: true, revision }),
+    catalog.some((agent) => agent.id === 'codex' && agentEnabled(agent)) && h(RateLimits, { client, sharedEvents, connected, compact: true, revision }),
     ...catalog
-      .filter((a) => a.id !== 'codex' && (a.path || a.available))
+      .filter((a) => a.id !== 'codex' && agentEnabled(a) && (a.path || a.available))
       .map((agent) => h(AgentUsage, { key: agent.id, agent, client, revision })),
     h(
       'button',
       {
         className: 'cp-usage-more',
         onClick: details,
-        'aria-label': '全部 Agent 额度',
-        title: '全部 Agent 额度',
+        'aria-label': 'Agent 设置',
+        title: 'Agent 设置',
       },
       h(Icon, { name: 'more', size: 14 }),
     ),

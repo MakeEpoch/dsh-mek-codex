@@ -212,7 +212,7 @@ export function Conversation({ client, threadId, title, connected, streaming, sh
       h('span', null, `轮次：${meta?.turnCount ?? 0}${meta?.turnCountTruncated ? '+' : ''}`),
       h('span', { className: 'cp-thread-id' }, threadId), h('button', { className: 'cp-link', onClick: copyId }, copied ? '已复制' : '复制 ID'),
       h('span', null, owned ? '已接入本面板' : occupied ? '可能被其他客户端使用' : '历史预览')) : null,
-    notices.length ? h('div', { className: 'cp-notices' }, notices.map((notice, index) => h(NoticeBox, { key: index, onDismiss: () => onDismissNotice?.(index) }, notice))) : null,
+    notices.length ? h('div', { className: 'cp-notices' }, notices.map(notice => h(NoticeBox, { key: notice.id }, notice.text))) : null,
     !threadId ? desk :
       h(React.Fragment, null,
         h('div', { className: 'cp-preview-body' }, error || !meta && sync.error ? h(ErrorBox, { message: error || sync.error, onRetry: load }) : (loading || topic && connected) && !meta ? h(SkeletonRows, { count: 5 }) : !turns.length && !liveTurn ? h(Center, { title: '有什么想一起完成的？' }, owned ? '在下方描述任务，Codex 会在当前项目中继续。' : '继续聊天后，可以在当前项目中协作。') :

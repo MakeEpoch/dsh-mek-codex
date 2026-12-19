@@ -14,9 +14,9 @@ DSH 侧栏选择 **MEK Agents**。包名、面板 ID、已安装的配置、Code
 
 齿轮 → **Agent 管理**：使用已有 CLI；未安装时显示来源和二次确认。Linux 宿主通过 npm 安装固定清单中的 CLI（Pi 包含 pi-acp），agy 使用 Google 发布清单、curl 和 tar，核对 SHA-512。仅写入 stateDir/cli 下各自的目录，不覆盖全局命令。可在 Host 配置设置 `allowAgentInstall: false` 关闭面板安装。**在 Agent 中登录** 提供宿主命令；不在 MEK 输入账号。Antigravity 桌面端可用不代表 CLI 已登录，请以 DSH 用户执行 `agy login`。
 
-**Grok** 使用宿主已安装的 Grok Build CLI，依次查找 PATH、`~/.local/bin/grok` 和 `~/.grok/bin/grok`，也可指定 `agents.grok.command`。以 DSH 用户运行 `grok login`，在新聊天中选择 Grok。通过 `grok agent --no-leader stdio` 连接 ACP，按原生权限请求审批。额度在 Grok 终端用 `/usage` 查看。已有同名自定义 ACP 配置时继续使用原配置。
+**Grok** 使用宿主已安装的 Grok Build CLI，依次查找 PATH、`~/.local/bin/grok` 和 `~/.grok/bin/grok`，也可指定 `agents.grok.command`。以 DSH 用户运行 `grok login`，在新聊天中选择 Grok。通过 `grok agent --no-leader stdio` 连接 ACP，按原生权限请求审批。侧栏显示该登录会话的周额度或月额度。已有同名自定义 ACP 配置时继续使用原配置。
 
-侧栏默认展开已安装 Agent 的**剩余额度**。打开侧栏时查询，可手动刷新，15 秒内复用结果。Codex 使用 app-server，agy 使用 usage --json，Claude Code 与 Gemini CLI 使用已有 OAuth 授权，OpenCode 支持 Go API 配置。仅向对应的固定官方服务请求，不刷新或保存令牌。API 代理、Pi 和其他多供应商引擎未必有统一额度；不将 token 消耗量换算成剩余额度。**偏好设置** 可设置默认 Agent、按项目记忆及默认独立 Worktree。
+侧栏默认展开已安装 Agent 的**剩余额度**。打开侧栏时查询，可手动刷新，15 秒内复用结果。Codex 使用 app-server，agy 使用 usage --json，Claude Code 与 Gemini CLI 使用已有 OAuth 授权，OpenCode 支持 Go API 配置。Grok 只读本机 CLI 的 `auth.json`（可用 `GROK_HOME`），向 `cli-chat-proxy.grok.com` 的 billing 接口查询周额度；统一计费账号改读月额度。Cursor 签发的登录改为执行 `grok usage --json`。该命令不可用时，侧栏仍提示在 Grok 终端运行 `/usage`。仅向对应的固定官方服务请求，不刷新或保存令牌。API 代理、Pi 和其他多供应商引擎未必有统一额度；不将 token 消耗量换算成剩余额度。**偏好设置** 可设置默认 Agent、按项目记忆及默认独立 Worktree。
 
 ## 会话输入区
 

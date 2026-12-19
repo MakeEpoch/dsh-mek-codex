@@ -5,6 +5,7 @@ import { homedir } from 'node:os';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { findAgent } from './install.js';
+import { readGrokUsage } from './grok-usage.js';
 
 const run = promisify(execFile);
 function windowRow(name, used, reset) {
@@ -59,6 +60,8 @@ export function quotaRows(id, data) {
       return Object.entries({ rolling: 'Go · 滚动额度', weekly: 'Go · 周额度', monthly: 'Go · 月额度' }).flatMap(
         ([k, name]) => windowRow(name, data.usage?.[k]?.percent, data.usage?.[k]?.resetsAt),
       );
+    case 'grok':
+      return (data.windows || []).flatMap((window) => windowRow(window.name, window.used, window.reset));
     default:
       return [];
   }
@@ -89,6 +92,7 @@ async function read(id, dir, config, codex) {
   const home = env.HOME || homedir();
   const agentConfig = config.agents?.[id];
   if (id === 'codex') return codex();
+  if (id === 'grok') return readGrokUsage({ dir, env, home, command: agentConfig?.command });
   if (id === 'agy') {
     const bin = findAgent(dir, id, agentConfig?.command);
     const { stdout } = await run(bin, ['usage', '--json'], {
@@ -176,7 +180,7 @@ export function createUsage(dir, config, registry, codex) {
       .catch((err) => {
         let note = '暂时无法读取额度，请检查网络或稍后重试';
         if (err.message === 'login' || /sign in|login|authentication required/i.test(err.stderr || '')) note = login;
-        else if (agentId === 'grok') note = '请在 Grok 终端中运行 /usage 查看额度。';
+        else if (err.message === 'cli') note = '请在 Grok 终端中运行 /usage 查看额度。';
         else if (err.message === 'go') note = '仅支持 OpenCode Go 的本地 API 配置，未检测到可查询的 Go 订阅。';
         else if (err.message === 'custom') note = '额度由实际模型供应商管理，请在供应商处查看。';
         return { rows: [], at: Date.now(), note };

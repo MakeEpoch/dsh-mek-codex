@@ -5,14 +5,19 @@ import { ProjectDialog, useProjects } from './projects.js';
 import { NativeHistory, HistoryDialog } from './native-history.js';
 import { Workspaces } from './workspaces.js';
 import { AgentChat } from './agent-chat.js';
-import { useAgents, preferredAgent, rememberAgent } from './hooks/use-agents.js';
+import { agentEnabled, useAgents, preferredAgent, rememberAgent } from './hooks/use-agents.js';
 import { useEvents } from './hooks/use-events.js';
 import { useActions } from './hooks/use-actions.js';
 import React, { useState, useEffect, useRef, useCallback, useMemo } from 'react';
 const h = React.createElement;
+const SELECTED_TAB_KEY = 'dsh-mek-codex.selected-tab';
+
+function storedSelectedTab() {
+  try { return globalThis.localStorage?.getItem(SELECTED_TAB_KEY) || null; } catch { return null; }
+}
 import { REFRESH_MS } from './constants.js';
 import { useSessionList } from './hooks/use-session-list.js';
-import { statusLine, buildSessionRows, basename, sourceLabel } from './helpers.js';
+import { buildSessionRows, basename, sourceLabel } from './helpers.js';
 import { CSS } from './styles.js';
 import { Center, ErrorBox, SkeletonRows } from './components/common.js';
 import { SessionRows } from './components/sessions.js';
@@ -31,7 +36,8 @@ export function Panel({ client, sharedEvents }) {
   const [cwd, setCwd] = useState('');
   const [source, setSource] = useState('');
   const [archived, setArchived] = useState(false);
-  const [selectedId, setSelectedId] = useState(null);
+  const [selectedId, setSelectedId] = useState(storedSelectedTab);
+  const closeCurrentTabRef = useRef(null);
   const [busy, setBusy] = useState(false);
   const [sidebarOpen, setSidebarOpen] = useState(() => typeof window === 'undefined' || window.innerWidth > 760);
   const [view, setView] = useState('all');
@@ -62,10 +68,8 @@ export function Panel({ client, sharedEvents }) {
   const live = liveByThread[selectedId] ?? null;
   const [approvals, setApprovals] = useState([]);
   const [notices, setNotices] = useState([]);
-  const footerMenu = React.useId();
 
   const connected = health?.status === 'connected';
-  const status = statusLine(health?.status, health?.detail);
   const { items: nativeItems, cursor, navigation: nativeNavigation, loading, updating, stale, loadingMore, error: listError, knownCwds: nativeDirs, knownSources, refreshList, loadMore, updateReadState, updateTitle } = useSessionList({ client, connected, query: debouncedQuery, cwd, archived, setPresence });
 
   const agents = useAgents(client, sharedEvents, connected);
@@ -81,7 +85,7 @@ export function Panel({ client, sharedEvents }) {
     const { agentId = 'codex', id, title, cwd, projectId } = selectedThread;
     openNew(projectId);
     setNewCwd(selectedThread.missingDirectory ? '' : cwd);
-    setEngine(agents.catalog.find(a => a.available && a.id !== agentId)?.id || agentId);
+    setEngine(agents.catalog.find(a => a.available && agentEnabled(a) && a.id !== agentId)?.id || null);
     setIsolate(false);
     setTransfer({source:{agentId,id,title}, ...handoffContent(turns)});
   }
@@ -92,7 +96,7 @@ export function Panel({ client, sharedEvents }) {
   const projectThread=row=>client.call?{...row,projectId:projectFor(navigation,row),section:null}:row;
   const knownCwds = useMemo(() => [...new Set([...navigation.projects.flatMap(p=>p.roots||[]), ...nativeDirs, ...agents.sessions.map(s => s.cwd)])], [nativeDirs, agents.sessions,navigation]);
   const selectedAgent = agents.sessions.find(s => s.id === selectedId);
-  const canStart = connected || agents.catalog.some(a => a.available);
+  const canStart = client.call ? agents.catalog.some(a => a.available && agentEnabled(a)) : connected;
   const items = useMemo(() => [...nativeItems, ...agents.sessions.filter(s => Boolean(s.archived) === archived &&
     (!cwd || cwd === s.cwd) && s.title.toLowerCase().includes(debouncedQuery.toLowerCase()))]
     .map(projectThread).filter(s => !filter || (s.agentId || 'codex') === filter),
@@ -144,7 +148,11 @@ export function Panel({ client, sharedEvents }) {
     finally { setBusy(false); }
   }
   const pushNotice = useCallback((text) => {
-    setNotices((previous) => [...previous.slice(-4), text]);
+    const id = `${Date.now()}-${Math.random()}`;
+    setNotices([{ id, text }]);
+    window.setTimeout(() => {
+      setNotices(previous => previous.filter(notice => notice.id !== id));
+    }, 5000);
   }, []);
 
   const setThreadRuntime = useCallback((threadId, patch) => {
@@ -212,6 +220,18 @@ export function Panel({ client, sharedEvents }) {
     return () => clearTimeout(timer);
   }, [query]);
 
+  useEffect(() => {
+    const closeTabBeforeBrowser = (event) => {
+      if (!(event.key?.toLowerCase() === 'w' && (event.metaKey || event.ctrlKey)) || event.altKey || event.shiftKey) return;
+      if (closeCurrentTabRef.current?.()) {
+        event.preventDefault();
+        event.stopPropagation();
+      }
+    };
+    window.addEventListener('keydown', closeTabBeforeBrowser);
+    return () => window.removeEventListener('keydown', closeTabBeforeBrowser);
+  }, []);
+
   const { resume, release, createThread, renameThread, archiveThread, pinThread, deleteThread, sendMessage, steer, interrupt, queueAdd, queueList, reconcile, applySettings, decide, releaseRuntime } = useActions({ client, pushNotice, setBusy, setPresence, setOccupied, setThreadRuntime, refreshList, knownCwds, setSelectedId, runtimeMap, setRuntimeMap, setHealth, setLiveByThread, setApprovals });
   const selectedRow = nativeItems.find(item => item.id === selectedId) ?? selectedAgent;
   const selectedThread = selectedRow && projectThread(selectedRow);
@@ -253,6 +273,12 @@ export function Panel({ client, sharedEvents }) {
     setSelectedId(id);
     if (window.innerWidth <= 760) setSidebarOpen(false);
   }
+  useEffect(() => {
+    try {
+      if (selectedId) globalThis.localStorage?.setItem(SELECTED_TAB_KEY, selectedId);
+      else globalThis.localStorage?.removeItem(SELECTED_TAB_KEY);
+    } catch { /* storage is optional */ }
+  }, [selectedId]);
   const home = () => { resetFilters(); select(null); };
   const addProject = () => setProjectDialog({});
 
@@ -306,7 +332,7 @@ export function Panel({ client, sharedEvents }) {
     setNewProjectId(project?.id || '');
     setNewCwd(project?.roots[0] || (!projectId && selected?.cwd) || ''); setShowNew(true);
   }
-  const available = agents.catalog.filter(agent => agent.available);
+  const available = agents.catalog.filter(agent => agent.available && agentEnabled(agent));
   const unreadApprovals = [
     ...approvals.filter(request => request.threadId !== selectedId),
     ...agents.sessions.filter(row => row.id !== selectedId && row.status === 'waiting-approval').map(row => ({threadId:row.id})),
@@ -320,6 +346,7 @@ export function Panel({ client, sharedEvents }) {
         h('div', { className: 'cp-sidebar-top' },
           h('button', { className:'cp-brand', onClick:home, title:'工作台' }, h(Icon,{name:'command',size:21}),h('strong',null,'MEK Agents')),
           h('span',{className:'cp-spacer'}),
+          h('button', { className:'cp-icon-btn', 'aria-label': refreshFailed ? '重试' : '刷新', title: healthError || '刷新聊天列表', onClick: () => { void loadHealth(); void refreshList({ force: true }); }, disabled: busy }, h(Icon, { name:'refresh', size:16 })),
           client.call && h('button',{className:'cp-icon-btn','aria-label':'Agent 管理',title:'设置与 Agent 管理',onClick:()=>{agents.detect();setManage('agents');}},h(Icon,{name:'settings',size:17})),
           h(DisclosurePopover, { summary: { 'aria-label': '筛选聊天', title: archived ? '正在查看已归档聊天' : '筛选聊天', className: filterActive ? 'active' : '' }, trigger: h(Icon, { name: 'filter', size: 15 }) },
             h('div', { className: 'cp-popover cp-filter-popover' },
@@ -345,17 +372,9 @@ export function Panel({ client, sharedEvents }) {
         client.call && h('button',{className:'cp-spaces',onClick:workspace},h(Icon,{name:'branch',size:16}),'工作空间',h('span',{className:'cp-spacer'}),h(Icon,{name:'chevron',size:13})),
         h('div', { className: 'cp-sidebar-footer' },
           listFeedback && h('span',{className:'cp-list-status',role:'status'},listFeedback),
-          h(SidebarUsage,{client,catalog:sidebarOpen ? agents.catalog : [],sharedEvents,connected:connected && sidebarOpen,details:()=>setManage('usage')},
-          h(DisclosurePopover, { className: 'cp-connection-menu', name: footerMenu,
-            summary: { 'aria-label': '连接与运行时', title: healthError || listError || status.text },
-            trigger: h(Icon,{name:'more',size:16}) },
-          h('div', { className: 'cp-popover' }, h('p', null, status.text, health?.codexVersion ? ` · Codex ${health.codexVersion}` : '', healthError ? ` · ${healthError}` : ''),
-            refreshFailed ? h('p', null, listError) : null,
-            h('button', { onClick: () => { void loadHealth(); void refreshList(); }, disabled: busy }, refreshFailed ? '重试' : '刷新'),
-            h('button', { onClick: () => void client.restart().then(setHealth).catch(error => pushNotice(error.message)), disabled: busy }, '重新连接'),
-            h('button', { className: 'danger', onClick: releaseRuntime, disabled: busy }, '释放运行时')))))),
+          h(SidebarUsage,{client,catalog:sidebarOpen ? agents.catalog : [],sharedEvents,connected:connected && sidebarOpen,details:()=>setManage('agents')}))),
       h('div', {className:'cp-stage'},
-      h(ChatTabs, {tasks,selectedId,select,drafts}),
+      h(ChatTabs, {tasks,selectedId,select,drafts,closeCurrentRef: closeCurrentTabRef}),
       selectedAgent ? h(AgentChat, { key:selectedId, client, home, handoff, workspace, row:selectedAgent, toggle:()=>setSidebarOpen(v=>!v),
         draft:drafts[selectedId]?.text, images:drafts[selectedId]?.images, save:(text,images)=>saveDraft(selectedId,{text,images}), refresh:agents.refresh }) :
       h(Conversation, {
@@ -385,7 +404,7 @@ export function Panel({ client, sharedEvents }) {
     manage && h(AgentSettings,{client,agents,initial:manage,workspace,close:()=>setManage(false)}),
     showNew ? h(Dialog, { className:'cp-create', title: transfer ? '接力到其他 Agent' : '新聊天', onClose: closeNew }, h('form', { onSubmit:start },
       h(ChoiceGroup, {label:'选择 Agent',value:engine,onChange:setEngine,
-        options:available.length ? available : [{id:'codex',name:'Codex',disabled:!connected}]}),
+        options:available.length ? available : [{id:'none',name:'请先在设置中启用 Agent',disabled:true}]}),
       transfer && h('div',null,
         h('p',{className:'cp-dialog-hint'},'交接内容仅填入新会话草稿，检查后再发送。'),
         h('select',{className:'cp-select','aria-label':'选择交接内容',defaultValue:'recent',onChange:e=>{

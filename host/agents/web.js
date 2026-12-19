@@ -2,6 +2,9 @@ export function installAgentWeb(ctx, handlers, registry, sessions) {
   handlers['agents.list'] = sessions.list;
   handlers['agents.read'] = sessions.read;
   handlers['agents.update'] = sessions.update;
+  const catalog = handlers['agents.catalog'];
+  if (catalog) handlers['agents.catalog'] = () => catalog().map((row) => ({ ...row, enabled: sessions.agentEnabled(row.id) }));
+  handlers['agents.enabled.set'] = ({ agentId, enabled }) => sessions.setAgentEnabled(agentId, enabled === true);
   for (const method of ['discover', 'import', 'create', 'send', 'configure', 'enqueue', 'resumeQueue', 'interrupt', 'attach']) {
     handlers['agents.' + method] = (args) => {
       if (args.agentId === 'codex') throw new Error('请使用原生 Codex 面板操作');

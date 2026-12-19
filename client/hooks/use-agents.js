@@ -1,5 +1,11 @@
 import { useCallback, useEffect, useState, useRef } from 'react';
 
+export function agentEnabled(agent) { return agent?.enabled === true; }
+
+export function setAgentEnabled(client, id, enabled) {
+  return client.call('agents.enabled.set', { agentId: id, enabled: Boolean(enabled) });
+}
+
 export function useAgents(client, events, connected) {
   const [catalog, setCatalog] = useState([]);
   const [sessions, setSessions] = useState([]);
@@ -65,12 +71,12 @@ export function preferredAgent(project, catalog) {
   try {
     for (const key of [project, '*']) {
       const id = key && window.localStorage.getItem('mek.default.' + key);
-      if (id && catalog.some((a) => a.available && a.id === id)) return id;
+      if (id && catalog.some((a) => a.available && agentEnabled(a) && a.id === id)) return id;
     }
   } catch {
     /* storage unavailable */
   }
-  return catalog.find((a) => a.available)?.id || 'codex';
+  return catalog.find((a) => a.available && agentEnabled(a))?.id || (catalog.length ? null : 'codex');
 }
 export function rememberAgent(project, id) {
   try {

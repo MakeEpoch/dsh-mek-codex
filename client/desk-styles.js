@@ -45,8 +45,6 @@ export const DESK_CSS = `
 .cp-group-row.current-project .cp-group-folder{color:var(--cp-accent)}
 .cp-thread-info{display:grid;flex:1;min-width:0;gap:1px}
 .cp-thread-meta{display:flex;gap:5px;align-items:center;color:var(--cp-muted);font-size:11px;line-height:16px;white-space:nowrap;overflow:hidden}
-.cp-thread-meta:before{content:'';width:6px;height:6px;border-radius:2px;flex:none;background:var(--cp-accent)}
-.cp-thread-meta[data-engine=claude]:before{background:#d8754a}
 .cp-thread-meta:after{content:attr(data-label)}
 .cp-thread.selected{background:var(--cp-tint)}
 .cp-thread.selected .cp-thread-title{color:var(--cp-accent);font-weight:600}
