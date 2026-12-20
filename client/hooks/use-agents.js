@@ -24,14 +24,17 @@ export function useAgents(client, events, connected) {
       if (seq.current === n) setError(err.message);
     }
   }, [client]);
-  const detect = useCallback(() => {
-    if (client.call)
-      client
-        .call('agents.catalog')
-        .then(setCatalog)
-        .catch((err) => setError(err.message));
+  const detect = useCallback(async () => {
+    if (!client.call) return;
+    try {
+      setCatalog(await client.call('agents.catalog'));
+    } catch (err) {
+      setError(err.message);
+    }
   }, [client]);
-  useEffect(detect, [detect, connected]);
+  useEffect(() => {
+    void detect();
+  }, [detect, connected]);
   const installing=catalog.some(a=>a.job?.running);
   useEffect(()=>{
     if(!installing)return;

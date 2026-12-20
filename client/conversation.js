@@ -187,12 +187,14 @@ export function Conversation({ client, threadId, title, connected, streaming, sh
   const liveTurn = owned && !snapshotCoversLive && live?.threadId === threadId ? { id: live.turnId ?? 'live', status: !connected ? 'unknown' : live.status === 'running' ? 'inProgress' : live.status, items: mergeLiveItems(live, recoveredTurn?.items) } : null;
   const heading = owned ? title || meta?.title : meta?.title || title;
 
+  const headerState = approvals.length ? '待审批' : running ? '运行中' : unsafe ? '待核实' : threadId && meta && !owned ? '只读' : '';
   const header = h('header', { className: 'cp-chat-header' },
     h('button', { className: 'cp-icon-btn', onClick: onToggleSidebar, 'aria-label': '切换聊天列表', title: '切换聊天列表' }, h(Icon, { name: 'sidebar' })),
     h(ChatHeading, { title:heading || (threadId ? '正在打开聊天…' : 'MEK Agents'), agent:threadId && 'codex',
-      cwd:meta?.cwd, project:meta?.projectName,
-      state: approvals.length ? '待审批' : running ? '运行中' : unsafe ? '待核实' : threadId && meta && !owned ? '只读' : '' }),
+      cwd:meta?.cwd, project:meta?.projectName, state: headerState }),
     tabs,
+    headerState && h('span', { className: 'cp-header-state cp-state', 'data-state': headerState }, headerState),
+    h('span', { className: 'cp-header-spacer cp-spacer' }),
     threadId ? h(DisclosurePopover, { summary: { 'aria-label': '会话操作', title: '会话操作' }, trigger: h(Icon, { name: 'more' }) },
       h('div', { className: 'cp-popover' },
         handoff && h('button', { onClick: event => menuAction(event, () => handoff(displayTurns)) }, '交给其他 Agent…'),

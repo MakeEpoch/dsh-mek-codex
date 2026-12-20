@@ -116,7 +116,7 @@ export function ChatHeading({ title, cwd, project, agent, state }) {
   );
 }
 
-export function ChatTabs({ tasks, selectedId, select, drafts, closeCurrentRef }) {
+export function ChatTabs({ tasks, projects = [], selectedId, select, drafts, closeCurrentRef }) {
   const [ids, setIds] = React.useState(storedTabIds);
   const current = React.useRef(null);
   React.useEffect(() => {
@@ -129,6 +129,12 @@ export function ChatTabs({ tasks, selectedId, select, drafts, closeCurrentRef })
   // must not be reopened from an old snapshot.
   const threads = new Map(tasks.map((t) => [t.id, t]));
   const tabs = ids.map((id) => threads.get(id)).filter(Boolean);
+  const selected = tabs.find((tab) => tab.id === selectedId);
+  const selectedProject = selected && projects.find((project) => project.id === selected.projectId);
+  const selectedMeta = selected && [
+    agentLabel(selected.agentId),
+    selectedProject?.name || basename(selected.cwd),
+  ].filter(Boolean).join(' · ');
   React.useEffect(() => {
     current.current?.scrollIntoView?.({ inline: 'nearest', block: 'nearest' });
   }, [selectedId, tabs.length]);
@@ -171,8 +177,13 @@ export function ChatTabs({ tasks, selectedId, select, drafts, closeCurrentRef })
               'aria-current': active ? 'page' : undefined,
             },
             state && h('i', { className: 'cp-state', 'data-state': state, 'aria-label': state }),
-            h('span', null, title),
-            unsent ? h('small', null, '草稿') : null,
+            h(
+              'span',
+              { className: 'cp-tab-copy' },
+              h('span', { className: 'cp-tab-title' }, title),
+              active && selectedMeta && h('small', { className: 'cp-tab-meta' }, selectedMeta),
+            ),
+            unsent ? h('small', { className: 'cp-tab-draft' }, '草稿') : null,
           ),
           h(
             'button',

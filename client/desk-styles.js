@@ -109,15 +109,24 @@ export const DESK_CSS = `
 .cp-tab{flex:none;padding:0 6px 0 10px;border-right:1px solid var(--cp-line);height:38px;gap:4px}
 .cp-tab:hover{background:var(--cp-hover)}
 .cp-tab[data-active=true]{background:var(--cp-bg);box-shadow:inset 0 2px var(--cp-accent)}
-.cp-tab>button:first-child{background:none;gap:5px;padding:0;font-size:12px;height:100%}
-.cp-tab span{max-width:min(170px,36vw);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.cp-tab small{color:var(--cp-accent)}
+.cp-tab>button:first-child{background:none;gap:5px;padding:0;font-size:12px;height:100%;min-width:0}
+.cp-tab-copy{display:flex;align-items:center;gap:5px;min-width:0}
+.cp-tab-title{max-width:min(170px,36vw);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.cp-tab-meta{display:none;color:var(--cp-muted);font-size:10px;line-height:1.2;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.cp-tab-draft{color:var(--cp-accent)}
 .cp-tab .cp-icon-btn{width:24px;height:26px}
-.cp-chat-header>.cp-tabs{flex:0 1 auto;min-width:0;max-width:min(44vw,420px);height:34px;background:transparent;border:0;padding:0}
+.cp-chat-header:has(> .cp-tabs)>.cp-chat-heading{display:none}
+.cp-chat-header>.cp-tabs{order:0;flex:0 1 auto;min-width:0;max-width:min(72vw,760px);height:100%;background:transparent;border:0;padding:0}
 .cp-chat-header>.cp-tabs>div{min-width:0;height:100%;overflow:auto;scrollbar-width:none}
-.cp-chat-header>.cp-tabs .cp-tab{height:32px;padding:0 4px 0 8px;border-right:0;border-radius:7px 7px 0 0}
+.cp-chat-header>.cp-tabs .cp-tab{height:46px;padding:0 4px 0 8px;border-right:1px solid var(--cp-line);border-radius:7px 7px 0 0}
 .cp-chat-header>.cp-tabs .cp-tab[data-active=true]{background:var(--cp-side);box-shadow:inset 0 -2px var(--cp-accent)}
 .cp-chat-header>.cp-tabs .cp-tab>button:first-child{font-size:11px}
+.cp-chat-header>.cp-tabs .cp-tab[data-active=true]>button:first-child{gap:5px}
+.cp-chat-header>.cp-tabs .cp-tab[data-active=true] .cp-tab-copy{display:grid;align-content:center;gap:1px}
+.cp-chat-header>.cp-tabs .cp-tab[data-active=true] .cp-tab-title{max-width:none;overflow:visible;text-overflow:clip}
+.cp-chat-header>.cp-tabs .cp-tab[data-active=true] .cp-tab-meta{display:block}
+.cp-chat-header:has(> .cp-tabs)>.cp-header-state,.cp-chat-header:has(> .cp-tabs)>.cp-header-spacer{display:flex}
+.cp-header-state,.cp-header-spacer{display:none}
 .cp-choices{margin:14px 0 10px;padding:0;border:0;min-width:0}
 .cp-choices legend{font-size:13px;margin-bottom:6px;padding:0}
 .cp-choices>div{display:flex;gap:6px;flex-wrap:wrap}
@@ -128,9 +137,9 @@ export const DESK_CSS = `
 @media(pointer:coarse){.cp-tab .cp-icon-btn{width:32px;height:34px}.cp-root .cp-thread-tools button{width:30px;height:34px}.cp-thread-row:has(.cp-thread-tools) .cp-thread{padding-right:98px}}
 
 @media(max-width:760px){
-  .cp-chat-header>.cp-tabs{max-width:38vw}
+  .cp-chat-header>.cp-tabs{max-width:72vw}
   .cp-chat-header>.cp-tabs .cp-tab{padding-left:5px}
-  .cp-chat-header>.cp-tabs .cp-tab small{display:none}
+  .cp-chat-header>.cp-tabs .cp-tab[data-active=true] .cp-tab-meta{display:none}
 }
 
 .cp-section-line{height:100%;display:flex;align-items:center;justify-content:space-between;padding-right:4px}

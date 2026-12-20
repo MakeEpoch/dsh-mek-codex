@@ -12,9 +12,9 @@ test('agent scopes stay out of the dsh-web cgroup and keep their own memory cap'
     assert.ok(scoped.args.includes('--slice=app.slice'));
     assert.ok(scoped.args.includes('--property=PartOf=dsh-web.service'));
     assert.ok(scoped.args.includes('--property=BindsTo=dsh-web.service'));
-    assert.ok(scoped.args.includes('--property=MemoryHigh=8G'));
-    assert.ok(scoped.args.includes('--property=MemoryMax=12G'));
-    assert.ok(scoped.args.includes('--property=MemorySwapMax=4G'));
+    assert.ok(scoped.args.includes('--property=MemoryHigh=2G'));
+    assert.ok(scoped.args.includes('--property=MemoryMax=4G'));
+    assert.ok(scoped.args.includes('--property=MemorySwapMax=1G'));
     assert.deepEqual(scoped.args.slice(-4), ['--', '/usr/bin/codex', 'app-server', '--stdio']);
     assert.equal(scoped.args.some((arg) => arg.includes('dsh-web.service.scope') || arg.includes('--slice=dsh-web')), false);
   } finally {

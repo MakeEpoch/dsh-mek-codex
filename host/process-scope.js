@@ -3,9 +3,12 @@ import { randomBytes } from 'node:crypto';
 
 // Keep a soft ceiling below the hard ceiling so an agent can reclaim memory
 // before systemd has to terminate the whole process tree.
-const MEMORY_HIGH = () => process.env.MEK_AGENT_MEMORY_HIGH || '8G';
-const MEMORY_MAX = () => process.env.MEK_AGENT_MEMORY_MAX || '12G';
-const MEMORY_SWAP_MAX = () => process.env.MEK_AGENT_MEMORY_SWAP_MAX || '4G';
+// Keep each Agent scope bounded even when a child tool or test process hangs.
+// MemoryHigh also makes large file caches reclaimable before they crowd out
+// the web host or sibling sessions.
+const MEMORY_HIGH = () => process.env.MEK_AGENT_MEMORY_HIGH || '2G';
+const MEMORY_MAX = () => process.env.MEK_AGENT_MEMORY_MAX || '4G';
+const MEMORY_SWAP_MAX = () => process.env.MEK_AGENT_MEMORY_SWAP_MAX || '1G';
 
 export function scopeEnabled() {
   if (process.env.MEK_PROCESS_SCOPE === '0') return false;

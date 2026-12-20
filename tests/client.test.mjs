@@ -16,6 +16,7 @@ import { createListCache } from '../client/list-cache.js';
 import { useSessionList } from '../client/hooks/use-session-list.js';
 import { useConversationSync, mergeRecentTurns } from '../client/hooks/use-conversation-sync.js';
 import { preferredAgent } from '../client/hooks/use-agents.js';
+import { AgentSettings, preference } from '../client/agent-settings.js';
 import { threadTopic } from '../shared/thread-events.js';
 
 const h = React.createElement;
@@ -1349,4 +1350,84 @@ test('new chat and handoff only offer enabled available agents and skip a disabl
   const agentChoices = dialog.querySelector('.cp-choices');
   assert.deepEqual([...agentChoices.querySelectorAll('button')].map(button => button.textContent), ['Codex', 'Grok', 'Antigravity']);
   assert.equal(agentChoices.querySelector('button[aria-pressed="true"]').textContent, 'Codex');
+});
+
+test('AgentSettings only allows setting default on enabled agents, expands path/login on demand, and persists preferences', async t => {
+  const root = dom(t);
+  let catalog = [
+    { id: 'codex', name: 'Codex', available: true, enabled: true, path: '/usr/bin/codex', login: '/usr/bin/codex login' },
+    { id: 'grok', name: 'Grok', available: true, enabled: true, path: '/usr/bin/grok', login: '/usr/bin/grok login' },
+    { id: 'claude', name: 'Claude Code', available: true, enabled: false, managed: true, path: '/mek/claude', login: '/mek/claude' },
+    { id: 'opencode', name: 'OpenCode', available: false, enabled: false, installable: true },
+  ];
+  const calls = [];
+  let openedWorkspace = false;
+  const api = {
+    call: async (method, params) => {
+      calls.push([method, params]);
+      if (method === 'agents.enabled.set') {
+        catalog = catalog.map(a => a.id === params.agentId ? { ...a, enabled: params.enabled } : a);
+        return { agentId: params.agentId, enabled: params.enabled };
+      }
+      if (method === 'agents.install.prepare') return { key: 'k1', source: 'npm · opencode-ai' };
+      return null;
+    },
+  };
+  function Harness() {
+    const [rows, setRows] = React.useState(catalog);
+    return h(AgentSettings, {
+      client: api,
+      agents: { catalog: rows, detect: async () => { setRows(catalog); } },
+      close: () => {},
+      workspace: () => { openedWorkspace = true; },
+    });
+  }
+  await act(async () => root.render(h(Harness)));
+
+  const cards = [...document.querySelectorAll('.cp-as-card')];
+  assert.equal(cards.length, 4);
+  // Codex is default (has badge, no "设为默认" button)
+  assert.equal(cards[0].getAttribute('data-default'), 'true');
+  assert.equal(cards[0].querySelector('.cp-as-default-badge')?.textContent, '默认');
+  assert.equal(cards[0].querySelector('.cp-as-default-btn'), null);
+  // Grok is enabled non-default (shows "设为默认")
+  assert.equal(cards[1].querySelector('.cp-as-default-btn')?.textContent, '设为默认');
+  // Claude Code is disabled (must NOT show "设为默认")
+  assert.equal(cards[2].getAttribute('data-state'), 'disabled');
+  assert.equal(cards[2].querySelector('.cp-as-default-btn'), null);
+  // OpenCode is installable (shows "安装" and no switch)
+  assert.equal(cards[3].querySelector('.cp-as-install-btn')?.textContent, '安装');
+  assert.equal(cards[3].querySelector('[role="switch"]'), null);
+  // Path and login drawer are collapsed by default
+  assert.equal(document.querySelector('.cp-as-drawer'), null);
+
+  // Expand Codex drawer to view path and login command
+  await act(async () => cards[0].querySelector('.cp-as-expand-btn').click());
+  const drawer = document.querySelector('.cp-as-drawer');
+  assert.ok(drawer);
+  assert.match(drawer.textContent, /\/usr\/bin\/codex login/);
+
+  // Set Grok as default
+  await act(async () => cards[1].querySelector('.cp-as-default-btn').click());
+  assert.equal(window.localStorage.getItem('mek.default.*'), 'grok');
+  assert.equal(document.querySelectorAll('.cp-as-card')[1].getAttribute('data-default'), 'true');
+
+  // Enable Claude Code via switch -> now shows "设为默认"
+  await act(async () => document.querySelectorAll('.cp-as-card')[2].querySelector('[role="switch"]').click());
+  assert.deepEqual(calls[0], ['agents.enabled.set', { agentId: 'claude', enabled: true }]);
+  assert.equal(document.querySelectorAll('.cp-as-card')[2].querySelector('.cp-as-default-btn')?.textContent, '设为默认');
+
+  // Prepare install on OpenCode -> renders inline confirmation
+  await act(async () => document.querySelectorAll('.cp-as-card')[3].querySelector('.cp-as-install-btn').click());
+  assert.match(document.querySelector('.cp-as-confirm').textContent, /npm · opencode-ai/);
+
+  // Switch to Preferences tab and toggle a preference switch
+  await click('偏好设置');
+  const prefSwitches = [...document.querySelectorAll('.cp-as-pref-row [role="switch"]')];
+  assert.equal(prefSwitches.length, 2);
+  assert.equal(prefSwitches[1].getAttribute('aria-checked'), 'false');
+  await act(async () => prefSwitches[1].click());
+  assert.equal(preference('isolate'), true);
+  await click('管理工作空间');
+  assert.equal(openedWorkspace, true);
 });

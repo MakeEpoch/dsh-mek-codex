@@ -139,6 +139,7 @@ export function AgentChat({ client, row, toggle, draft = '', images = [], save, 
       setBusy(false);
     }
   }
+  const headerState = taskState(row, row.running || info?.running) || (info && !info.owned ? '只读' : '');
   const chat = h(
     'section',
     { className: 'cp-preview' },
@@ -151,10 +152,11 @@ export function AgentChat({ client, row, toggle, draft = '', images = [], save, 
         h(Icon, { name: 'sidebar' }),
       ),
       h(ChatHeading, {
-        title:row.title, cwd:row.cwd, agent:row.agentId,
-        state:taskState(row, row.running || info?.running) || (info && !info.owned ? '只读' : ''),
+        title:row.title, cwd:row.cwd, agent:row.agentId, state:headerState,
       }),
       tabs,
+      headerState && h('span', { className: 'cp-header-state cp-state', 'data-state': headerState }, headerState),
+      h('span', { className: 'cp-header-spacer cp-spacer' }),
       h(
         DisclosurePopover,
         { summary: { 'aria-label': '会话操作' }, trigger: h(Icon, { name: 'more' }) },

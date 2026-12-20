@@ -339,7 +339,7 @@ export function Panel({ client, sharedEvents }) {
   ];
   const refreshFailed = Boolean(rows.length && listError);
   const listFeedback = refreshFailed ? '列表更新失败' : stale && !connected ? '已显示上次列表' : '';
-  const tabs = h(ChatTabs, { tasks, selectedId, select, drafts, closeCurrentRef: closeCurrentTabRef });
+  const tabs = h(ChatTabs, { tasks, projects: navigation.projects, selectedId, select, drafts, closeCurrentRef: closeCurrentTabRef });
   return h('div', { className: 'cp-root' }, h('style', null, CSS),
     h('div', { className: 'cp-main' },
       sidebarOpen ? h('button', { className: 'cp-sidebar-backdrop', 'aria-label': '关闭聊天列表', onClick: () => setSidebarOpen(false) }) : null,
