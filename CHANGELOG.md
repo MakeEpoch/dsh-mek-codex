@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Agent CLI 改由独立 systemd scope 启动，内存不再计入 `dsh-web` 的 8G 上限。每个引擎单独最多 8G，DSH 退出时这些进程跟着停。
 - 侧栏显示 Grok 剩余额度。读取本机 Grok CLI 登录会话，向官方计费接口查询周额度或月额度；Cursor 登录使用 `grok usage --json`。不刷新、不保存令牌。
 
 ## 0.3.3 — 2026-12-19

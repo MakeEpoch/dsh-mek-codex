@@ -1,0 +1,44 @@
+import { spawn } from 'node:child_process';
+import { randomBytes } from 'node:crypto';
+
+const MEMORY_MAX = () => process.env.MEK_AGENT_MEMORY_MAX || '8G';
+
+export function scopeEnabled() {
+  if (process.env.MEK_PROCESS_SCOPE === '0') return false;
+  if (process.env.MEK_PROCESS_SCOPE === '1') return true;
+  return process.platform === 'linux' && Boolean(process.env.INVOCATION_ID);
+}
+
+export function scopeUnit(label) {
+  const clean = String(label || 'agent').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 24) || 'agent';
+  return `mek-${clean}-${process.pid}-${randomBytes(3).toString('hex')}`;
+}
+
+export function scopeCommand(command, args, label) {
+  const unit = scopeUnit(label);
+  return {
+    command: 'systemd-run',
+    unit: `${unit}.scope`,
+    args: [
+      '--user', '--scope', '--collect', '--quiet',
+      '--slice=app.slice',
+      `--unit=${unit}`,
+      '--property=PartOf=dsh-web.service',
+      '--property=BindsTo=dsh-web.service',
+      '--property=After=dsh-web.service',
+      `--property=MemoryMax=${MEMORY_MAX()}`,
+      '--property=MemorySwapMax=0',
+      '--',
+      command,
+      ...args,
+    ],
+  };
+}
+
+export function spawnAgent(command, args, options = {}, label = 'agent') {
+  if (!scopeEnabled()) return spawn(command, args, options);
+  const scoped = scopeCommand(command, args, label);
+  const child = spawn(scoped.command, scoped.args, options);
+  child.scopeUnit = scoped.unit;
+  return child;
+}

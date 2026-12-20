@@ -1,5 +1,5 @@
 import { findAgent } from './agents/install.js';
-import { spawn } from 'node:child_process';
+import { spawnAgent } from './process-scope.js';
 import { LineTransport } from './transport.js';
 import { badRequest } from './helpers.js';
 import { CLIENT_INFO, HANDSHAKE_TIMEOUT_MS, KILL_GRACE_MS, ENDPOINT } from './constants.js';
@@ -118,7 +118,7 @@ export class CodexRuntime {
 
     let child;
     try {
-      child = spawn(bin, ['app-server', '--stdio'], { stdio: ['pipe', 'pipe', 'pipe'], env: process.env });
+      child = spawnAgent(bin, ['app-server', '--stdio'], { stdio: ['pipe', 'pipe', 'pipe'], env: process.env }, 'codex');
     } catch (error) {
       return this.setState({ status: 'start-failed', detail: `无法启动 ${bin}`, lastError: String(error.message ?? error) });
     }

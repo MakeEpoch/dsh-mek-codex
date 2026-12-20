@@ -1,16 +1,16 @@
-import { spawn } from 'node:child_process';
+import { spawnAgent } from '../process-scope.js';
 import { createInterface } from 'node:readline';
 import { randomUUID } from 'node:crypto';
 import { acpControls, checkOption, claudeControls } from './controls.js';
 import { RpcPeer } from '../transport.js';
 
 function processLines(spec, cwd, args, line, closed) {
-  const child = spawn(spec.command, args, {
+  const child = spawnAgent(spec.command, args, {
     cwd,
     env: { ...process.env, ...spec.env },
     stdio: 'pipe',
     windowsHide: true,
-  });
+  }, spec.id || spec.name || 'agent');
   const reader = createInterface({ input: child.stdout });
   reader.on('line', line);
   child.stderr.resume();
