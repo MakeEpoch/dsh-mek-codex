@@ -78,6 +78,9 @@ function AgentUsage({ agent, client, revision }) {
     return () => controller.abort();
   }, [client, agent.id, revision]);
   const rows = displayRows(agent, data?.rows);
+  // Agents without a provider quota should remain available in settings and
+  // session creation, but do not occupy the compact quota strip.
+  if (data && !rows.length) return null;
   const percent = compactPercent(rows);
   return h(
     DisclosurePopover,
