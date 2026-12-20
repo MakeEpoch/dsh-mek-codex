@@ -328,7 +328,12 @@ export function createHandlers(runtime, hub, store, approvals, stateDir, navigat
       activeTurns.add(threadId);
       const requestReceipts = receipt ? { ...record.requestReceipts, [receipt.requestId]: receipt } : null;
       const newThread = runtime.owns.get(threadId)?.newThread;
-      store.set(threadId, { resumeSafe: false, lastTurnId: null, pendingText: receipt ? '' : text, completionTurnId: null, unsafeAt: Date.now(), ...(requestReceipts ? { requestReceipts } : {}) });
+      try {
+        store.set(threadId, { resumeSafe: false, lastTurnId: null, pendingText: receipt ? '' : text, completionTurnId: null, unsafeAt: Date.now(), ...(requestReceipts ? { requestReceipts } : {}) });
+      } catch (error) {
+        activeTurns.delete(threadId);
+        throw error;
+      }
       hub.push('presence/changed', { threadId, presence: presenceOf(threadId) });
       try {
         const result = await runtime.request('turn/start', { threadId, input }, 60_000);
