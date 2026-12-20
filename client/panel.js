@@ -129,7 +129,7 @@ export function Panel({ client, sharedEvents }) {
         setIsolate(false);
       }
       const prepare = id => {
-        if (transfer) saveDraft(id, {text:'接力自 ' + transfer.source.agentId + ' · ' + transfer.source.id + '\n\n' + transfer.text});
+        if (transfer) saveDraft(id, {text:'接力自 ' + transfer.source.agentId + ' · ' + (transfer.source.title || transfer.source.id) + '\n\n' + transfer.text});
       };
       let id;
       if (engine === 'codex') id = await createThread(directory, projectId, prepare);

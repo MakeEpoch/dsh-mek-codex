@@ -64,10 +64,6 @@ export function SessionRows({ rows, selectedId, selectedProjectId, menuProjectId
       }
       if (row.standalone) { visible.push(row); group = null; continue; }
       if (folded[group?.cwd] ?? group?.defaultCollapsed) continue;
-      // Project headers already show a running indicator. Keep active chats
-      // out of the expanded project list so the sidebar stays focused on
-      // chats that can be selected for review or continuation.
-      if (group?.groupType === 'project' && runningOf?.(row.thread)) continue;
       count++;
       if (count <= 5 || expanded[group?.cwd] || showAll) visible.push(row);
       else {
