@@ -251,10 +251,11 @@ export function Panel({ client, sharedEvents }) {
       ...item, state: taskState(item, runningOf(item), waiting.has(item.id)),
     }));
   }, [items, source, runningOf, approvals]);
-  const runningCount = tasks.filter(t => t.state === '运行中').length;
-  const pendingCount = tasks.filter(t => t.state && t.state !== '运行中').length;
+  const activityState = state => state === '运行中' || state === '待核实';
+  const runningCount = tasks.filter(t => activityState(t.state)).length;
+  const pendingCount = tasks.filter(t => t.state && !activityState(t.state)).length;
   const visible = useMemo(() => view === 'all' ? tasks : tasks.filter(t =>
-    view === 'running' ? t.state === '运行中' : t.state && t.state !== '运行中'), [tasks, view]);
+    view === 'running' ? activityState(t.state) : t.state && !activityState(t.state)), [tasks, view]);
   const filterActive = Boolean(debouncedQuery || cwd || source || filter || archived);
   const rows = useMemo(() => {
     const result = buildSessionRows(visible, { navigation, selectedId, runningOf,
@@ -360,7 +361,7 @@ export function Panel({ client, sharedEvents }) {
         h('div', { className: 'cp-side-tools' }, h(Icon,{name:'search',size:15}),
           h('input', { className: 'cp-search', type: 'search', placeholder: '搜索聊天标题', 'aria-label': '搜索聊天标题', value: query, onChange: event => setQuery(event.target.value) })),
         h('nav',{className:'cp-views','aria-label':'聊天状态'},
-          ...[['all','全部'],['running','运行中',runningCount],['pending','待处理',pendingCount]].map(([key,label,count]) =>
+          ...[['all','全部'],['running','进行中',runningCount],['pending','待处理',pendingCount]].map(([key,label,count]) =>
             h('button',{key,'aria-pressed':view===key,'aria-label':label,onClick:()=>setView(key),title:key==='pending'?'待审批、未读、失败或结果待核实':label},
               label, count ? h('small',null,count) : null))),
         (archived || filter || cwd || source) && h('button',{className:'cp-clear',onClick:resetFilters,title:'清除筛选'},

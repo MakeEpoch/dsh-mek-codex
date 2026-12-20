@@ -1,6 +1,6 @@
 {
   "name": "dsh-mek-codex",
-  "version": "0.3.9",
+  "version": "0.3.10",
   "description": "MEK Agents for DSH: Codex, Claude Code, ACP and isolated worktrees",
   "type": "module",
   "main": "./host/index.js",
