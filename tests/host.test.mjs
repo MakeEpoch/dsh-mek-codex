@@ -17,6 +17,7 @@ function setup(t) {
   const store = new StateStore(dir);
   const runtime = new CodexRuntime({}, { store, codexBin: '/nonexistent/mek-codex' }, hub);
   runtime.owns.set('t1', {});
+  runtime.owns.set('t2', {});
   const replies = [];
   runtime.respond = (...args) => replies.push({ result: args });
   runtime.respondError = (...args) => replies.push({ error: args });
@@ -92,6 +93,19 @@ test('concurrent sends invoke turn/start once and uncertainty blocks retries', a
   await first;
   await assert.rejects(handlers.send({ threadId: 't1', text: 'hello' }), { code: 'unsafe' });
   assert.equal(count, 1);
+});
+
+test('active turns are limited globally while multiple sessions remain owned', async t => {
+  const { handlers, runtime, hub } = setup(t);
+  let resolve;
+  runtime.request = () => new Promise(r => { resolve = r; });
+  const first = handlers.send({ threadId: 't1', text: 'first' });
+  await assert.rejects(handlers.send({ threadId: 't2', text: 'second' }), { code: 'turn-capacity' });
+  resolve({ turn: { id: 'turn-1' } });
+  await first;
+  hub.push('turn/completed', { threadId: 't1', turn: { id: 'turn-1', status: 'completed' } });
+  runtime.request = async () => ({ turn: { id: 'turn-2' } });
+  assert.equal((await handlers.send({ threadId: 't2', text: 'second' })).turnId, 'turn-2');
 });
 test('persist failure prevents dispatch; corrupt state blocks sends', async t => {
   const { handlers, runtime, store, dir } = setup(t);

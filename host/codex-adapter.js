@@ -104,6 +104,7 @@ export function createCodexAdapter(ctx, config, stateDir, projects) {
   return {
     id: 'codex',
     name: 'Codex',
+    runtime,
     service,
     async projectCandidates() {
       const { value } = await imports.snapshot({ fresh:true });

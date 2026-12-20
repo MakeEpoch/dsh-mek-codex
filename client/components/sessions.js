@@ -18,7 +18,7 @@ function UnreadIndicator({ label = '待阅读' }) {
 }
 
 export function ThreadRow({ thread, selected, running, occupied, onSelect, standalone, onPin, onArchive, onMove, archived, actionsDisabled }) {
-  const unread = !running && Boolean(thread.readState?.firstUnread);
+  const unread = Boolean(thread.readState?.firstUnread);
   const canPin = onPin && !archived;
   const pinLabel = thread.pinned ? '取消置顶' : '置顶聊天';
   const archiveLabel = archived ? '取消归档' : '归档聊天';
@@ -34,8 +34,8 @@ export function ThreadRow({ thread, selected, running, occupied, onSelect, stand
       h('span', { className: 'cp-thread-title' }, thread.title),
       h('small', { className:'cp-thread-meta', 'data-engine':thread.agentId || 'codex',
         'data-label':[agentLabel(thread.agentId), thread.state, formatTime(thread.updatedAt)].filter(Boolean).join(' · ') })),
-      running ? h(RunningIndicator, { label: '运行中' }) : unread ? h(UnreadIndicator)
-        : occupied ? h('span', { className: 'cp-occupied-dot', title: '可能被其他客户端使用' }) : null),
+      running ? h(RunningIndicator, { label: '运行中' }) : null,
+      unread ? h(UnreadIndicator) : occupied ? h('span', { className: 'cp-occupied-dot', title: '可能被其他客户端使用' }) : null),
     canPin || onArchive ? h('div', { className: 'cp-thread-tools' },
       onMove ? action('移动到项目','folder',()=>onMove(thread)) : null,
       canPin ? action(pinLabel, thread.pinned ? 'unpin' : 'pin', () => onPin(thread.id, !thread.pinned)) : null,
@@ -142,8 +142,8 @@ export function SessionRows({ rows, selectedId, selectedProjectId, menuProjectId
                 h('button', { type: 'button', className: 'cp-group', title: row.roots?.join('\n') || row.label, 'aria-expanded': !(folded[row.cwd] ?? row.defaultCollapsed), onClick: () => setFolded(previous => ({ ...previous, [row.cwd]: !(previous[row.cwd] ?? row.defaultCollapsed) })) },
                   h(Icon, { name: 'chevron', size: 12, className: `cp-group-chevron${(folded[row.cwd] ?? row.defaultCollapsed) ? '' : ' cp-rotated'}` }),
                   h(Icon, { name: 'folder', size: 16, className: 'cp-group-folder' }), h('span', { className: 'cp-group-name' }, row.label),
-                  (folded[row.cwd] ?? row.defaultCollapsed) ? h(React.Fragment, null,
-                    row.running ? h(RunningIndicator) : null, row.unread ? h(UnreadIndicator, { label: '有待阅读的聊天' }) : null) : null),
+                  row.running ? h(RunningIndicator) : null,
+                  row.unread ? h(UnreadIndicator, { label: '有待阅读的聊天' }) : null),
                 row.nativeId || onProjectActions ? h('div', { className: 'cp-project-tools' },
                   row.nativeId || row.local ? h('button', { type: 'button', className: 'cp-icon-btn', disabled: !canCreate,
                     title: `在 ${row.label} 中新建聊天`, 'aria-label': `在 ${row.label} 中新建聊天`, onClick: () => {

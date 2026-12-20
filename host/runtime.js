@@ -81,6 +81,10 @@ export class CodexRuntime {
     return { ...this.state, ownedThreads: [...this.owns.keys()] };
   }
 
+  resourcePids() {
+    return this.child?.pid ? [this.child.pid] : [];
+  }
+
   setState(patch) {
     this.state = { ...this.state, ...patch };
     this.hub.push('runtime/changed');
@@ -151,9 +155,11 @@ export class CodexRuntime {
       if (spawnError?.code === 'ENOENT') {
         this.setState({ status: 'not-installed', detail: '未找到 codex 可执行文件', lastError: `ENOENT: ${bin}`, pid: null });
       } else if (previous === 'connected') {
-        this.setState({ status: 'disconnected', detail: 'app-server 已退出', lastError: `exit code=${code} signal=${signal}`, pid: null });
+        const scope = child.scopeUnit ? ` scope=${child.scopeUnit}.scope` : '';
+        this.setState({ status: 'disconnected', detail: 'app-server 已退出', lastError: `exit code=${code} signal=${signal}${scope}`, pid: null });
       } else if (previous === 'connecting') {
-        this.setState({ status: 'start-failed', detail: 'app-server 启动即退出', lastError: `exit code=${code} signal=${signal}`, pid: null });
+        const scope = child.scopeUnit ? ` scope=${child.scopeUnit}.scope` : '';
+        this.setState({ status: 'start-failed', detail: 'app-server 启动即退出', lastError: `exit code=${code} signal=${signal}${scope}`, pid: null });
       }
     });
     child.stderr?.on('data', (chunk) => {

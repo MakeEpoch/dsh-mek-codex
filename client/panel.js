@@ -339,6 +339,7 @@ export function Panel({ client, sharedEvents }) {
   ];
   const refreshFailed = Boolean(rows.length && listError);
   const listFeedback = refreshFailed ? '列表更新失败' : stale && !connected ? '已显示上次列表' : '';
+  const tabs = h(ChatTabs, { tasks, selectedId, select, drafts, closeCurrentRef: closeCurrentTabRef });
   return h('div', { className: 'cp-root' }, h('style', null, CSS),
     h('div', { className: 'cp-main' },
       sidebarOpen ? h('button', { className: 'cp-sidebar-backdrop', 'aria-label': '关闭聊天列表', onClick: () => setSidebarOpen(false) }) : null,
@@ -374,11 +375,10 @@ export function Panel({ client, sharedEvents }) {
           listFeedback && h('span',{className:'cp-list-status',role:'status'},listFeedback),
           h(SidebarUsage,{client,catalog:sidebarOpen ? agents.catalog : [],sharedEvents,connected:connected && sidebarOpen,details:()=>setManage('agents')}))),
       h('div', {className:'cp-stage'},
-      h(ChatTabs, {tasks,selectedId,select,drafts,closeCurrentRef: closeCurrentTabRef}),
-      selectedAgent ? h(AgentChat, { key:selectedId, client, home, handoff, workspace, row:selectedAgent, toggle:()=>setSidebarOpen(v=>!v),
+      selectedAgent ? h(AgentChat, { key:selectedId, client, home, handoff, workspace, tabs, row:selectedAgent, toggle:()=>setSidebarOpen(v=>!v),
         draft:drafts[selectedId]?.text, images:drafts[selectedId]?.images, save:(text,images)=>saveDraft(selectedId,{text,images}), refresh:agents.refresh }) :
       h(Conversation, {
-        handoff: selectedThread && handoff, workspace, key: selectedId || 'empty', client, threadId: selectedId, connected: selectedId ? connected : canStart, streaming, sharedEvents, onObservation: observeThread, onReadState: updateReadState, globalBusy: busy,
+        handoff: selectedThread && handoff, workspace, tabs, key: selectedId || 'empty', client, threadId: selectedId, connected: selectedId ? connected : canStart, streaming, sharedEvents, onObservation: observeThread, onReadState: updateReadState, globalBusy: busy,
         title: selectedThread?.title, occupied: Boolean(occupied[selectedId]), runtime: selectedId ? runtimeFor(selectedId) : null, live, recoveryRevision,
         approvals: approvals.filter(request => request.threadId === selectedId), models, notices,
         onToggleSidebar: () => setSidebarOpen(value => !value), home,

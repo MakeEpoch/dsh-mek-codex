@@ -18,6 +18,9 @@ function processLines(spec, cwd, args, line, closed) {
   child.on('error', closed);
   child.once('close', (code) => closed(new Error(spec.name + ' 已退出 (' + code + ')，请检查登录和配置')));
   return {
+    get pid() {
+      return child.pid;
+    },
     write(frame) {
       if (!child.stdin.writable) throw new Error('Agent 已断开');
       child.stdin.write(JSON.stringify(frame) + '\n');
@@ -130,6 +133,9 @@ export function acp(spec, session, events) {
     );
   });
   return {
+    get pid() {
+      return proc.pid;
+    },
     async list(cursor, allDirectories = false, dirsOnly = allDirectories) {
       const hello = await peer.request('initialize', { protocolVersion: 1, clientCapabilities: {} });
       if (
@@ -204,6 +210,9 @@ export function claude(spec, session, events) {
     streamed = false,
     complete = '';
   return {
+    get pid() {
+      return proc?.pid ?? null;
+    },
     async open() {
       events.controls(claudeControls(spec.models, session.choices));
       return { nativeId: id, resumable: true, images: true };

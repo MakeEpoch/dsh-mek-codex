@@ -1,7 +1,11 @@
 import { spawn } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 
-const MEMORY_MAX = () => process.env.MEK_AGENT_MEMORY_MAX || '8G';
+// Keep a soft ceiling below the hard ceiling so an agent can reclaim memory
+// before systemd has to terminate the whole process tree.
+const MEMORY_HIGH = () => process.env.MEK_AGENT_MEMORY_HIGH || '8G';
+const MEMORY_MAX = () => process.env.MEK_AGENT_MEMORY_MAX || '12G';
+const MEMORY_SWAP_MAX = () => process.env.MEK_AGENT_MEMORY_SWAP_MAX || '4G';
 
 export function scopeEnabled() {
   if (process.env.MEK_PROCESS_SCOPE === '0') return false;
@@ -26,8 +30,9 @@ export function scopeCommand(command, args, label) {
       '--property=PartOf=dsh-web.service',
       '--property=BindsTo=dsh-web.service',
       '--property=After=dsh-web.service',
+      `--property=MemoryHigh=${MEMORY_HIGH()}`,
       `--property=MemoryMax=${MEMORY_MAX()}`,
-      '--property=MemorySwapMax=0',
+      `--property=MemorySwapMax=${MEMORY_SWAP_MAX()}`,
       '--',
       command,
       ...args,

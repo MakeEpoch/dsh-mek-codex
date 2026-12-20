@@ -10,6 +10,7 @@ import { PLUGIN_NAME, ENDPOINT, LEGACY_ENDPOINT, STATE_DIRECTORY } from '../shar
 import { MAX_BODY_BYTES } from './constants.js';
 import { createCodexAdapter } from './codex-adapter.js';
 import { createRegistry } from './agents/registry.js';
+import { createResources } from './resources.js';
 export const name = PLUGIN_NAME;
 export const inject = ['connection'];
 
@@ -38,6 +39,7 @@ export function apply(ctx, config = {}) {
   ctx.provide?.('mekCodexBridge', codex.service);
   ctx.provide?.('mekAgentBridge', registry.bridge);
   const { handlers, files, eventStream } = codex;
+  handlers['system.resources'] = createResources(codex.runtime, sessions);
   setupInstaller(handlers,stateDir,registry,config);
   handlers['agents.usage']=createUsage(stateDir,config,registry,handlers['rate-limits.read']);
   installAgentWeb(ctx, handlers, registry, sessions);

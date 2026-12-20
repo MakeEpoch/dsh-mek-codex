@@ -46,7 +46,7 @@ function turn(run) {
   };
 }
 
-export function AgentChat({ client, row, toggle, draft = '', images = [], save, refresh, home, handoff, workspace }) {
+export function AgentChat({ client, row, toggle, draft = '', images = [], save, refresh, home, handoff, workspace, tabs }) {
   const [info, setInfo] = useState(null);
   const [older, setOlder] = useState(null);
   const [fileTarget, setFileTarget] = useState(null);
@@ -151,10 +151,10 @@ export function AgentChat({ client, row, toggle, draft = '', images = [], save, 
         h(Icon, { name: 'sidebar' }),
       ),
       h(ChatHeading, {
-        title:row.title, cwd:row.cwd, agent:row.agentId, home,
+        title:row.title, cwd:row.cwd, agent:row.agentId,
         state:taskState(row, row.running || info?.running) || (info && !info.owned ? '只读' : ''),
-        handoff:handoff && messages.length ? () => handoff(messages.map(turn)) : null,
       }),
+      tabs,
       h(
         DisclosurePopover,
         { summary: { 'aria-label': '会话操作' }, trigger: h(Icon, { name: 'more' }) },

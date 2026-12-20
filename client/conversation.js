@@ -18,7 +18,7 @@ import { DisclosurePopover } from './components/popover.js';
 const h = React.createElement;
 const sortableTurnId = /^[\da-f]{8}-[\da-f]{4}-7[\da-f]{3}-[\da-f]{4}-[\da-f]{12}$/i;
 
-export function Conversation({ client, threadId, title, connected, streaming, sharedEvents, onObservation, onReadState, occupied, runtime, live, recoveryRevision, approvals = [], models = [], notices = [], onResume, onRelease, onSend, onSteer, onInterrupt, onQueue, onQueueList, onRefreshReconcile, onDismissNotice, onDecide, onApplySettings, onRename, onPin, pinned, onArchive, onUnarchive, onDelete, archivedView, onToggleSidebar, home, desk, handoff, workspace, draftSnapshot, onDraftChange, globalBusy }) {
+export function Conversation({ client, threadId, title, connected, streaming, sharedEvents, onObservation, onReadState, occupied, runtime, live, recoveryRevision, approvals = [], models = [], notices = [], onResume, onRelease, onSend, onSteer, onInterrupt, onQueue, onQueueList, onRefreshReconcile, onDismissNotice, onDecide, onApplySettings, onRename, onPin, pinned, onArchive, onUnarchive, onDelete, archivedView, onToggleSidebar, home, desk, handoff, workspace, tabs, draftSnapshot, onDraftChange, globalBusy }) {
   const [meta, setMeta] = useState(null);
   const [turns, setTurns] = useState([]);
   const [cursor, setCursor] = useState(null);
@@ -190,9 +190,9 @@ export function Conversation({ client, threadId, title, connected, streaming, sh
   const header = h('header', { className: 'cp-chat-header' },
     h('button', { className: 'cp-icon-btn', onClick: onToggleSidebar, 'aria-label': '切换聊天列表', title: '切换聊天列表' }, h(Icon, { name: 'sidebar' })),
     h(ChatHeading, { title:heading || (threadId ? '正在打开聊天…' : 'MEK Agents'), agent:threadId && 'codex',
-      cwd:meta?.cwd, project:meta?.projectName, home:threadId && home,
-      state: approvals.length ? '待审批' : running ? '运行中' : unsafe ? '待核实' : threadId && meta && !owned ? '只读' : '',
-      handoff:handoff && displayTurns.length ? () => handoff(displayTurns) : null }),
+      cwd:meta?.cwd, project:meta?.projectName,
+      state: approvals.length ? '待审批' : running ? '运行中' : unsafe ? '待核实' : threadId && meta && !owned ? '只读' : '' }),
+    tabs,
     threadId ? h(DisclosurePopover, { summary: { 'aria-label': '会话操作', title: '会话操作' }, trigger: h(Icon, { name: 'more' }) },
       h('div', { className: 'cp-popover' },
         handoff && h('button', { onClick: event => menuAction(event, () => handoff(displayTurns)) }, '交给其他 Agent…'),

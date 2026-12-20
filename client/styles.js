@@ -51,8 +51,8 @@ ${COMPOSER_CSS}
 .cp-group-chevron,.cp-group-folder{flex:none;color:var(--cp-muted)}
 .cp-group-chevron{transition:transform .15s ease}
 .cp-group-row.current-project .cp-group-folder{color:var(--cp-fg)}
-.cp-project-tools{display:flex;align-items:center;gap:1px;opacity:0}
-.cp-group-row:hover .cp-project-tools,.cp-group-row:focus-within .cp-project-tools,.cp-group-row.menu-open .cp-project-tools{opacity:1}
+.cp-project-tools{display:flex;align-items:center;gap:1px;opacity:0;visibility:hidden;pointer-events:none}
+.cp-group-row:hover .cp-project-tools,.cp-group-row:focus-within .cp-project-tools,.cp-group-row.menu-open .cp-project-tools{opacity:1;visibility:visible;pointer-events:auto}
 .cp-root .cp-project-tools button{width:25px;height:26px;border-radius:6px}
 .cp-project-tools button[aria-expanded=true]{background:var(--cp-hover);color:var(--cp-fg)}
 .cp-thread:not(.cp-thread-standalone){position:relative;padding-left:37px}
@@ -101,7 +101,7 @@ ${COMPOSER_CSS}
 .cp-sidebar-footer>.cp-connection-menu{flex:1;min-width:0}
 .cp-attachment-fallback{padding:4px;font-size:10px;line-height:1.3;overflow-wrap:anywhere;max-width:100%}
 .cp-root .cp-attachment-remove{position:absolute;top:3px;right:3px;display:grid;place-items:center;width:19px;height:19px;border-radius:50%;padding:0;background:#242424;color:#fff;font-size:14px;line-height:1}
-@media (hover:none){.cp-project-tools,.cp-thread-tools{opacity:1;pointer-events:auto}.cp-thread-row:has(.cp-thread-tools) .cp-thread{padding-right:78px}}
+@media (hover:none){.cp-project-tools,.cp-thread-tools{opacity:1;visibility:visible;pointer-events:auto}.cp-thread-row:has(.cp-thread-tools) .cp-thread{padding-right:78px}}
 .cp-collaboration-activity{margin:10px 0 15px;font-size:12px;color:var(--cp-muted)}
 .cp-collaboration-activity>summary{display:flex;align-items:center;gap:8px;cursor:pointer;list-style:none}
 .cp-collaboration-activity>summary::-webkit-details-marker{display:none}

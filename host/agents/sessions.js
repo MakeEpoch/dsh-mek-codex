@@ -592,6 +592,7 @@ export function createSessions(registry, dir, config = {}, projects) {
   return {
     list: () => [...sessions.values()].map(summary),
     summary: (id) => (sessions.has(id) ? summary(sessions.get(id)) : null),
+    resourcePids: () => [...live.values()].map((conn) => conn.proc?.pid).filter(Boolean),
     agentEnabled,
     setAgentEnabled,
     subscribe(fn) {

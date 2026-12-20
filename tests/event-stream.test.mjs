@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { EventHub } from '../host/events.js';
+import { EVENT_BUFFER_MAX_THREADS, EVENT_BUFFER_TERMINAL } from '../host/constants.js';
 import { createEventStream } from '../host/event-stream.js';
 import { followSharedEvents, readEventStream } from '../client/event-stream.js';
 
@@ -115,6 +116,19 @@ test('event recovery keeps a bounded ordered suffix and replaces unavailable rep
   assert.deepEqual(hub.recover(large.seq, hub.streamId), baseline);
   for (let index = 0; index < 4_000; index++) hub.push('small', { threadId: 'b' });
   assert.deepEqual(hub.recover(a.seq, hub.streamId), baseline);
+});
+
+test('completed threads keep a short tail and stale thread buffers are evicted', () => {
+  const hub = new EventHub();
+  for (let index = 0; index < EVENT_BUFFER_MAX_THREADS + 20; index++) {
+    const threadId = `thread-${index}`;
+    for (let event = 0; event < 4; event++) hub.push('item/agentMessage/delta', { threadId, delta: String(event) });
+    hub.push('turn/completed', { threadId, turn: { id: `turn-${index}`, status: 'completed' } });
+  }
+  assert.ok(hub.buffers.size <= EVENT_BUFFER_MAX_THREADS + 1);
+  for (const [key, buffer] of hub.buffers) {
+    if (key !== '(global)') assert.ok(buffer.length <= EVENT_BUFFER_TERMINAL);
+  }
 });
 
 test('the client decodes split UTF-8 SSE frames, ignores keepalives and resumes with its cursor', async t => {

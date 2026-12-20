@@ -16,6 +16,53 @@ function compactPercent(rows) {
   return Number.isFinite(value) ? `${value}%` : '–';
 }
 
+function formatMemory(bytes) {
+  if (!Number.isFinite(bytes)) return '–';
+  if (bytes >= 1024 ** 3) return `${(bytes / 1024 ** 3).toFixed(1)}G`;
+  return `${Math.max(0, Math.round(bytes / 1024 ** 2))}M`;
+}
+
+function formatCpu(value) {
+  return Number.isFinite(value) ? `${Math.round(value)}%` : '–';
+}
+
+function ResourceUsage({ client, connected }) {
+  const [resource, setResource] = useState(null);
+  useEffect(() => {
+    if (!connected || typeof client?.call !== 'function') {
+      setResource(null);
+      return undefined;
+    }
+    const controller = new AbortController();
+    let timer;
+    const load = () => {
+      void client.call('system.resources', {}, controller.signal)
+        .then((value) => {
+          if (!controller.signal.aborted) setResource(value);
+        })
+        .catch(() => {});
+    };
+    load();
+    timer = setInterval(load, 5000);
+    return () => {
+      controller.abort();
+      clearInterval(timer);
+    };
+  }, [client, connected]);
+  const dsh = resource?.dsh;
+  const agent = resource?.agent;
+  return h(
+    'div',
+    {
+      className: 'cp-resource-strip',
+      'aria-label': 'DSH 与 Agent 资源',
+      title: 'DSH 与 Agent 内存 / CPU',
+    },
+    h('span', { className: 'cp-resource-item' }, h('b', null, 'DSH'), ' ', formatMemory(dsh?.memory), ' · ', formatCpu(dsh?.cpu)),
+    h('span', { className: 'cp-resource-item' }, h('b', null, 'Agent'), ' ', formatMemory(agent?.memory), ' · ', formatCpu(agent?.cpu)),
+  );
+}
+
 function AgentUsage({ agent, client, revision }) {
   const [data, setData] = useState(null);
   useEffect(() => {
@@ -93,33 +140,36 @@ function AgentUsage({ agent, client, revision }) {
 export function SidebarUsage({ client, catalog, connected, sharedEvents, details, children }) {
   const [revision, setRevision] = useState(0);
   useEffect(() => setRevision((value) => value + 1), [catalog]);
-  return h(
-    'div',
-    { className: 'cp-usage-strip' },
-    catalog.some((agent) => agent.id === 'codex' && agentEnabled(agent)) && h(RateLimits, { client, sharedEvents, connected, compact: true, revision }),
-    ...catalog
-      .filter((a) => a.id !== 'codex' && agentEnabled(a) && (a.path || a.available))
-      .map((agent) => h(AgentUsage, { key: agent.id, agent, client, revision })),
+  return h(React.Fragment, null,
     h(
-      'button',
-      {
-        className: 'cp-usage-more',
-        onClick: details,
-        'aria-label': 'Agent 设置',
-        title: 'Agent 设置',
-      },
-      h(Icon, { name: 'more', size: 14 }),
+      'div',
+      { className: 'cp-usage-strip' },
+      catalog.some((agent) => agent.id === 'codex' && agentEnabled(agent)) && h(RateLimits, { client, sharedEvents, connected, compact: true, revision }),
+      ...catalog
+        .filter((a) => a.id !== 'codex' && agentEnabled(a) && (a.path || a.available))
+        .map((agent) => h(AgentUsage, { key: agent.id, agent, client, revision })),
+      h(
+        'button',
+        {
+          className: 'cp-usage-more',
+          onClick: details,
+          'aria-label': 'Agent 设置',
+          title: 'Agent 设置',
+        },
+        h(Icon, { name: 'more', size: 14 }),
+      ),
+      h(
+        'button',
+        {
+          className: 'cp-usage-refresh',
+          onClick: () => setRevision((n) => n + 1),
+          'aria-label': '刷新额度',
+          title: '刷新额度',
+        },
+        h(Icon, { name: 'refresh', size: 13 }),
+      ),
+      children,
     ),
-    h(
-      'button',
-      {
-        className: 'cp-usage-refresh',
-        onClick: () => setRevision((n) => n + 1),
-        'aria-label': '刷新额度',
-        title: '刷新额度',
-      },
-      h(Icon, { name: 'refresh', size: 13 }),
-    ),
-    children,
+    connected && h(ResourceUsage, { client, connected }),
   );
 }

@@ -113,6 +113,11 @@ export const DESK_CSS = `
 .cp-tab span{max-width:min(170px,36vw);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .cp-tab small{color:var(--cp-accent)}
 .cp-tab .cp-icon-btn{width:24px;height:26px}
+.cp-chat-header>.cp-tabs{flex:0 1 auto;min-width:0;max-width:min(44vw,420px);height:34px;background:transparent;border:0;padding:0}
+.cp-chat-header>.cp-tabs>div{min-width:0;height:100%;overflow:auto;scrollbar-width:none}
+.cp-chat-header>.cp-tabs .cp-tab{height:32px;padding:0 4px 0 8px;border-right:0;border-radius:7px 7px 0 0}
+.cp-chat-header>.cp-tabs .cp-tab[data-active=true]{background:var(--cp-side);box-shadow:inset 0 -2px var(--cp-accent)}
+.cp-chat-header>.cp-tabs .cp-tab>button:first-child{font-size:11px}
 .cp-choices{margin:14px 0 10px;padding:0;border:0;min-width:0}
 .cp-choices legend{font-size:13px;margin-bottom:6px;padding:0}
 .cp-choices>div{display:flex;gap:6px;flex-wrap:wrap}
@@ -122,10 +127,15 @@ export const DESK_CSS = `
 .cp-create [role=alert]{font-size:12px;color:var(--cp-warn)}
 @media(pointer:coarse){.cp-tab .cp-icon-btn{width:32px;height:34px}.cp-root .cp-thread-tools button{width:30px;height:34px}.cp-thread-row:has(.cp-thread-tools) .cp-thread{padding-right:98px}}
 
+@media(max-width:760px){
+  .cp-chat-header>.cp-tabs{max-width:38vw}
+  .cp-chat-header>.cp-tabs .cp-tab{padding-left:5px}
+  .cp-chat-header>.cp-tabs .cp-tab small{display:none}
+}
+
 .cp-section-line{height:100%;display:flex;align-items:center;justify-content:space-between;padding-right:4px}
 .cp-root .cp-section-line .cp-icon-btn{width:25px;height:26px}
 .cp-section-line .cp-nav-section{padding-block:0}
-.cp-project-tools{opacity:1}
 .cp-root .cp-spaces{padding:5px 9px;margin:1px 0}
 .cp-sidebar-footer{display:block;flex:none;padding:0 6px;margin-top:5px}
 .cp-usage-heading{display:flex;align-items:center;gap:6px;height:33px}
@@ -166,6 +176,9 @@ export const DESK_CSS = `
 .cp-usage-more,.cp-usage-refresh{display:grid;place-items:center;border:0;background:transparent;color:var(--cp-muted);border-radius:6px;width:25px;height:25px;padding:4px}
 .cp-usage-more{margin-left:auto}
 .cp-usage-more:hover,.cp-usage-refresh:hover{background:var(--cp-hover);color:var(--cp-fg)}
+.cp-resource-strip{display:flex;align-items:center;gap:8px;padding:0 8px 3px;color:var(--cp-muted);font-size:10px;line-height:16px;white-space:nowrap;overflow:hidden;font-variant-numeric:tabular-nums}
+.cp-resource-item{min-width:0;overflow:hidden;text-overflow:ellipsis}
+.cp-resource-item b{color:var(--cp-fg);font-weight:600}
 .cp-usage-detail{bottom:34px;top:auto;left:0;right:auto;width:280px;max-height:min(58vh,420px);overflow:auto;padding:10px}
 .cp-usage-detail>section{display:grid;gap:5px}
 .cp-usage-detail>section>strong,.cp-usage-detail>strong{font-size:12px;font-weight:600}

@@ -1,4 +1,10 @@
-import { EVENT_BUFFER_PER_THREAD, MAX_EVENT_REPLAY_BYTES, MAX_EVENT_REPLAY_COUNT } from './constants.js';
+import {
+  EVENT_BUFFER_MAX_THREADS,
+  EVENT_BUFFER_PER_THREAD,
+  EVENT_BUFFER_TERMINAL,
+  MAX_EVENT_REPLAY_BYTES,
+  MAX_EVENT_REPLAY_COUNT,
+} from './constants.js';
 import { randomUUID } from 'node:crypto';
 import { withoutGeneratedImageResult, withoutGeneratedImageResults } from './turn-items.js';
 
@@ -11,6 +17,30 @@ export class EventHub {
     this.listeners = new Set();
     this.waiters = new Set();
     this.turnState = new Map();
+    this.touched = new Map();
+  }
+
+  trim(key, limit) {
+    const buffer = this.buffers.get(key);
+    if (!buffer || buffer.length <= limit) return;
+    const removed = buffer.splice(0, buffer.length - limit);
+    this.evictedThrough = Math.max(this.evictedThrough, removed.at(-1)?.seq ?? 0);
+  }
+
+  prune() {
+    const keys = [...this.buffers.keys()].filter(key => key !== '(global)');
+    if (keys.length <= EVENT_BUFFER_MAX_THREADS) return;
+    const candidates = keys
+      .filter(key => this.threadState(key).running !== true)
+      .sort((a, b) => (this.touched.get(a) ?? 0) - (this.touched.get(b) ?? 0));
+    while (this.buffers.size - (this.buffers.has('(global)') ? 1 : 0) > EVENT_BUFFER_MAX_THREADS && candidates.length) {
+      const key = candidates.shift();
+      const buffer = this.buffers.get(key);
+      this.evictedThrough = Math.max(this.evictedThrough, buffer?.at(-1)?.seq ?? 0);
+      this.buffers.delete(key);
+      this.turnState.delete(key);
+      this.touched.delete(key);
+    }
   }
 
   push(method, params = {}) {
@@ -23,10 +53,8 @@ export class EventHub {
     const key = threadId ?? '(global)';
     const buffer = this.buffers.get(key) ?? [];
     buffer.push(event);
-    if (buffer.length > EVENT_BUFFER_PER_THREAD) {
-      const removed = buffer.splice(0, buffer.length - EVENT_BUFFER_PER_THREAD);
-      this.evictedThrough = Math.max(this.evictedThrough, removed.at(-1).seq);
-    }
+    this.touched.set(key, event.at);
+    this.trim(key, EVENT_BUFFER_PER_THREAD);
     this.buffers.set(key, buffer);
 
     if (threadId) {
@@ -43,7 +71,11 @@ export class EventHub {
         state.threadStatus = params.status?.type ?? null;
       }
       this.turnState.set(threadId, state);
+      if (method === 'turn/completed' || (method === 'thread/status/changed' && state.threadStatus !== 'active')) {
+        this.trim(key, EVENT_BUFFER_TERMINAL);
+      }
     }
+    this.prune();
     for (const wake of [...this.waiters]) wake();
     for (const listener of this.listeners) listener(event);
     return event;

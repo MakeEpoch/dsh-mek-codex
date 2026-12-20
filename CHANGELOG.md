@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- 保留多会话打开，默认限制同一 profile 同时运行一个 Codex turn，可通过 `MEK_MAX_ACTIVE_TURNS` 调整。
+- 事件缓存按完成线程保留短尾，并淘汰过期线程，避免长期运行持续保留历史事件。
+- Agent scope 使用 8G 软上限、12G 硬上限和 4G swap，OOM 退出状态带上 scope 名称，便于定位。
+
 - Agent CLI 改由独立 systemd scope 启动，内存不再计入 `dsh-web` 的 8G 上限。每个引擎单独最多 8G，DSH 退出时这些进程跟着停。
 - 侧栏显示 Grok 剩余额度。读取本机 Grok CLI 登录会话，向官方计费接口查询周额度或月额度；Cursor 登录使用 `grok usage --json`。不刷新、不保存令牌。
 

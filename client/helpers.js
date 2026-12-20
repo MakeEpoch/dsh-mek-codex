@@ -33,7 +33,7 @@ export function buildSessionRows(items, { source, navigation, selectedId, matche
   for (const thread of list) {
     if (thread.projectId) {
       if (runningOf?.(thread)) runningProjects.add(thread.projectId);
-      else if (thread.readState?.firstUnread) unreadProjects.add(thread.projectId);
+      if (thread.readState?.firstUnread) unreadProjects.add(thread.projectId);
     }
     if (thread.pinned) pinned.push(thread);
     else if (thread.section?.id && sectionMap.has(thread.section.id)) sectionMap.get(thread.section.id).push(thread);

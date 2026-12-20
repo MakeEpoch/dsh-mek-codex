@@ -100,7 +100,7 @@ export function Desk({ threads, projects, select, filtered, reset }) {
   );
 }
 
-export function ChatHeading({ title, cwd, project, agent, state, handoff, home }) {
+export function ChatHeading({ title, cwd, project, agent, state }) {
   return h(
     React.Fragment,
     null,
@@ -113,24 +113,6 @@ export function ChatHeading({ title, cwd, project, agent, state, handoff, home }
     ),
     h('span', { className: 'cp-spacer' }),
     state && h('span', { className: 'cp-state', 'data-state': state }, state),
-    handoff &&
-      h(
-        'button',
-        {
-          className: 'cp-handoff',
-          title: '交给其他 Agent',
-          'aria-label': '接力到其他 Agent',
-          onClick: handoff,
-        },
-        h(Icon, { name: 'handoff', size: 16 }),
-        h('span', null, '接力'),
-      ),
-    home &&
-      h(
-        'button',
-        { className: 'cp-icon-btn', title: '返回工作台', 'aria-label': '返回工作台', onClick: home },
-        h(Icon, { name: 'desk', size: 17 }),
-      ),
   );
 }
 

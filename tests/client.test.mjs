@@ -167,7 +167,7 @@ test('a folded project shows active work, then a completed chat stays unread unt
   await act(async () => batch(2, { presence: { t1: { owned: true, running: true } } }));
   assert.ok(document.querySelector('.cp-group[aria-expanded="false"] .cp-spinner'));
   await click('Example project');
-  assert.equal(document.querySelector('.cp-group[aria-expanded="true"] .cp-spinner'), null);
+  assert.ok(document.querySelector('.cp-group[aria-expanded="true"] .cp-spinner'));
   assert.ok(document.querySelector('.cp-thread .cp-spinner'));
   await click('Example project');
   assert.ok(document.querySelector('.cp-group[aria-expanded="false"] .cp-spinner'));

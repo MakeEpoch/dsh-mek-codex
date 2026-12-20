@@ -20,6 +20,11 @@ function threadSettings(result, defaults = {}) {
 
 export function createHandlers(runtime, hub, store, approvals, stateDir, navigation, observer, localActivity, projects) {
   const sending = new Set();
+  const activeTurns = new Set();
+  const configuredTurnLimit = Number.parseInt(process.env.MEK_MAX_ACTIVE_TURNS || '1', 10);
+  const activeTurnLimit = Number.isInteger(configuredTurnLimit) && configuredTurnLimit > 0
+    ? Math.min(configuredTurnLimit, 8)
+    : 1;
   const changingProjects = new Set();
   const pinThread = createThreadPin({ runtime, navigation, store });
   const mutations = new Set();
@@ -29,6 +34,17 @@ export function createHandlers(runtime, hub, store, approvals, stateDir, navigat
     try { return await run(); } finally { mutations.delete(threadId); }
   }
   const serialized = handler => payload => mutate(String(payload?.threadId ?? ''), () => handler(payload));
+  hub.subscribe(({ method, params }) => {
+    if (method === 'turn/completed' && params?.threadId) activeTurns.delete(params.threadId);
+    if (method === 'runtime/changed' && runtime.state.status !== 'connected') activeTurns.clear();
+  });
+  function activeTurnCount() {
+    let count = activeTurns.size;
+    for (const threadId of runtime.owns.keys()) {
+      if (!activeTurns.has(threadId) && hub.threadState(threadId).running) count++;
+    }
+    return count;
+  }
   function presenceOf(threadId) {
     const state = hub.threadState(threadId);
     const record = store.get(threadId);
@@ -306,6 +322,10 @@ export function createHandlers(runtime, hub, store, approvals, stateDir, navigat
       if (receipt && (hub.threadState(threadId).running || hub.threadState(threadId).threadStatus === 'active')) {
         throw badRequest('会话正在运行，请对当前轮次追加指令或等待完成', 'turn-active');
       }
+      if (!activeTurns.has(threadId) && activeTurnCount() >= activeTurnLimit) {
+        throw badRequest(`当前最多同时运行 ${activeTurnLimit} 个轮次，请等待其他轮次完成后再发送`, 'turn-capacity');
+      }
+      activeTurns.add(threadId);
       const requestReceipts = receipt ? { ...record.requestReceipts, [receipt.requestId]: receipt } : null;
       const newThread = runtime.owns.get(threadId)?.newThread;
       store.set(threadId, { resumeSafe: false, lastTurnId: null, pendingText: receipt ? '' : text, completionTurnId: null, unsafeAt: Date.now(), ...(requestReceipts ? { requestReceipts } : {}) });
@@ -324,6 +344,7 @@ export function createHandlers(runtime, hub, store, approvals, stateDir, navigat
         hub.push('presence/changed', { threadId, presence: presenceOf(threadId) });
         return { turnId, resumeSafe: completed };
       } catch (error) {
+        if (!hub.threadState(threadId).running) activeTurns.delete(threadId);
         throw badRequest(`发送结果不确定：${error?.message ?? error}。已保留草稿，不会自动重发；请刷新核对。`, 'unsafe-send');
       }
     } finally {
@@ -659,7 +680,7 @@ export function createHandlers(runtime, hub, store, approvals, stateDir, navigat
   return {
     operations: { mutate, presenceOf, resumeThread, sendTurn, steerTurn, interruptTurn, reconcile,
       startBotThread: payload => startThread(payload, true) },
-    health: () => runtime.snapshot(),
+    health: () => ({ ...runtime.snapshot(), activeTurns: activeTurnCount(), activeTurnLimit }),
     restart: () => runtime.restart(),
     'release.all': releaseAll,
     list: listThreads,
