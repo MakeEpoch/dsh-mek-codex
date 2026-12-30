@@ -45,12 +45,12 @@ Codex 会话通过本机 `codex app-server` 读取和操作，继续使用 Codex
 
 ## 安装
 
-需要 Node.js `^22.19.0 || >=24`、DSH `>=0.2.1-rc.2 <0.4.0-0`，以及至少一种可用的 Agent CLI。本版在隔离环境验证了 Codex `0.177.3` 的连接和列表；其他引擎的验证范围见[多 Agent 使用及配置](docs/agents.md)。
+需要 Node.js `^22.19.0 || >=24`、DSH `>=0.2.1-rc.2 <0.4.0-0 || >=0.4.0-rc.2 <0.5.0-0`，以及至少一种可用的 Agent CLI。本版在隔离环境验证了 Codex `0.177.3` 的连接和列表；其他引擎的验证范围见[多 Agent 使用及配置](docs/agents.md)。
 
 从 [Releases](https://github.com/MakeEpoch/dsh-mek-codex/releases) 下载发行包，然后执行：
 
 ```sh
-dsh plugin --profile web add -w ./dsh-mek-events-0.1.1.tgz ./dsh-mek-codex-0.3.3.tgz --ignore-scripts
+dsh plugin --profile web add -w ./dsh-mek-events-0.1.1.tgz ./dsh-mek-codex-0.3.11.tgz --ignore-scripts
 ```
 
 `dsh-mek-events` 安装包从 [DSH 插件生态发行页](https://github.com/MakeEpoch/dsh-plugins/releases) 获取。也可在仓库内构建 Codex 安装包：
@@ -69,7 +69,7 @@ npm pack
 
 ```sh
 dsh plugin --profile web remove dsh-codex-panel
-dsh plugin --profile web add -w ./dsh-mek-codex-0.3.3.tgz --ignore-scripts
+dsh plugin --profile web add -w ./dsh-mek-codex-0.3.11.tgz --ignore-scripts
 ```
 
 新版保留 `codex-panel` 配置行和面板 ID，继续使用 `$DSH_HOME/codex-panel/state.json`（未设 DSH_HOME 时为 `~/.dsh/codex-panel/state.json`），并兼容旧 RPC 路径。自定义的 `stateDir`、`codexBin` 配置应原样保留。
