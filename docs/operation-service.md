@@ -8,7 +8,7 @@
 | `create` | `{cwd}`，在指定绝对路径创建持久会话 |
 | `status` | `{threadId, requestId?}`，查询会话、当前轮次和发送回执 |
 | `attach` | `{threadId}`，接入现有会话，返回本 Host 是否持有写入 |
-| `follow` | `({threadId}, listener)`，按会话跟进状态和可见进度，返回退订函数 |
+| `follow` | `({threadId}, listener)`，按会话跟进状态和可见进度，返回退订函数。额外账号启动并核验后异步返回，可统一用 `await` 获取 |
 | `send` | `{threadId, requestId, text}`，在指定会话开始新轮次 |
 | `queue` | `{threadId, requestId, text}`，在已接入的会话加入待发消息 |
 | `steer` | `{threadId, turnId, text}`，向指定运行中轮次追加指令 |
@@ -16,6 +16,8 @@
 | `history` | `{threadId, cursor?}`，分页读取轮次和 Codex 回复 |
 | `readTurn` | `{threadId, turnId}`，读取指定轮次状态和回复 |
 | `subscribe` | `(listener)`，收到变化信号后重读所需状态，返回清理函数 |
+
+查询包含本机默认账号和已登录的额外账号。额外账号的会话 ID 形如 `cx:<账号ID>:<会话ID>`。调用方应原样传递这个 ID，状态与跟进通知也返回完整 ID。已退出的账号需要重新登录后才能访问其会话。Bot 新建会话仍使用本机默认账号。
 
 Bot 新建会话时，如果工作目录精确匹配唯一已登记的原生项目根目录，Codex 会在创建时保存该项目的归属。目录未登记、只匹配项目的子目录，或有多个项目登记同一个根目录时，会话按原流程创建。已有会话的归属保持原样。已打开的网页通过现有事件主题刷新列表，并保留已加载的历史页。
 

@@ -1,5 +1,6 @@
 import { ENDPOINT } from '../shared/identity.js';
 import { readEventStream } from './event-stream.js';
+import { quotaMemory } from './quota-memory.js';
 
 export function createClient(connection) {
   return {
@@ -11,13 +12,16 @@ export function createClient(connection) {
         error.code = response?.error?.code;
         throw error;
       }
+      if (method === 'agents.accounts.enable' || method === 'agents.accounts.logout') {
+        quotaMemory(this).delete(`${payload.agentId}:${payload.accountId}`);
+      }
       return response.value;
     },
     health(signal) {
       return this.call('health', {}, signal);
     },
-    rateLimits(signal) {
-      return this.call('rate-limits.read', {}, signal);
+    rateLimits(signal, accountId, force) {
+      return this.call('rate-limits.read', { ...(accountId ? { accountId } : {}), ...(force ? { force: true } : {}) }, signal);
     },
     rateLimitResetCards(signal) {
       return this.call('rate-limits.reset-cards', {}, signal);
@@ -49,6 +53,12 @@ export function createClient(connection) {
     turns(params, signal) {
       return this.call('turns', params, signal);
     },
+    threadWindow(params, signal) {
+      return this.call('thread.window', params, signal);
+    },
+    itemDetail(params, signal) {
+      return this.call('item.detail', params, signal);
+    },
     read(params, signal) {
       return this.call('read', params, signal);
     },
@@ -66,8 +76,8 @@ export function createClient(connection) {
     catchupThread(params, signal) {
       return this.call('thread.catchup', params, signal);
     },
-    models() {
-      return this.call('models', {});
+    models(accountId) {
+      return this.call('models', accountId ? { accountId } : {});
     },
     settings(params) {
       return this.call('settings', params);
@@ -92,6 +102,9 @@ export function createClient(connection) {
     },
     queueList(params) {
       return this.call('queue.list', params);
+    },
+    queueDelete(params) {
+      return this.call('queue.delete', params);
     },
     events(params, signal) {
       return this.call('events', params, signal);

@@ -6,6 +6,9 @@ import { join } from 'node:path';
 import { EventHub } from '../host/events.js';
 import { createThreadSync } from '../host/sync.js';
 import { createThreadFeed } from '../host/thread-feed.js';
+import { createThreadWindow, selectThreadWindow } from '../host/thread-window.js';
+import { threadItemKey } from '../shared/thread-events.js';
+import { transcriptEvent } from '../host/turn-items.js';
 import { ReadOnlyObserver } from '../host/observer.js';
 import { WebSocketServer } from 'ws';
 import { createServer } from 'node:http';
@@ -51,12 +54,67 @@ test('selected thread observers share one file watch and recover deltas by curso
   assert.equal(hub.listeners.size, 0);
 });
 
-test('shared history keeps full replies and cursors when generated images exceed the snapshot budget', async t => {
+test('the web history cursor pages a large turn by item and survives new items at the tail', async () => {
+  const items = Array.from({ length: 240 }, (_, index) => ({ id: 'tool-' + index, type: 'commandExecution' }));
+  items.splice(185, 0, { id: 'hidden', type: 'reasoning', summary: ['not rendered'] });
+  const result = { turns: [{ id: 'turn', items }], page: { nextCursor: 'native-older' }, revision: 'first' };
+  const first = selectThreadWindow(result.turns, result.page.nextCursor);
+  assert.equal(first.turns[0].items.length, 60);
+  assert.equal(first.turns[0].items[0].id, 'tool-180');
+  assert.equal(first.turns[0].beforeItemId, 'tool-179');
+  assert.equal(first.turns[0].items.find(item => item.id === 'tool-185').historyAfterItemId, 'hidden');
+  assert.equal(first.turns[0].items.some(item => item.id === 'hidden'), false);
+  items.push({ id: 'new-tail', type: 'agentMessage', text: 'New reply' });
+  const window = createThreadWindow(async () => result, async () => {
+    throw new Error('The native page has not been exhausted');
+  }, () => result);
+  const older = await window({ threadId: 't', cursor: first.nextCursor });
+  assert.deepEqual(older.turns[0].items.map(item => item.id), items.slice(120, 180).map(item => item.id));
+  assert.ok(older.nextCursor);
+  await assert.rejects(window({ threadId: 't', cursor: 'invalid' }), /无效的消息游标/);
+});
+
+test('the browser feed updates only added or changed items and can replay a cursor gap', async t => {
+  const hub = new EventHub();
+  const items = Array.from({ length: 80 }, (_, index) => ({ id: 'tool-' + index, type: 'commandExecution', commandActions: [] }));
+  const reads = [];
+  const feed = createThreadFeed(async (_threadId, limit) => {
+    reads.push(limit);
+    return { thread: { id: 't' }, page: {}, observation: { source: 'history', state: 'idle' },
+      turns: [{ id: 'turn', status: 'completed', items: [...items] }] };
+  }, hub);
+  const snapshots = [], patches = [];
+  feed.follow('t', { snapshot: (_event, value) => snapshots.push(value), patch: (_base, _event, value) => patches.push(value) }, 'window');
+  t.after(() => feed.close());
+  const until = async check => {
+    for (let attempt = 0; attempt < 100 && !check(); attempt++) await delay(10);
+    assert.ok(check());
+  };
+  await until(() => snapshots.length === 1);
+  assert.deepEqual(reads, [2]);
+  const initial = snapshots[0];
+  assert.equal(initial['turn:turn'].itemKeys.length, 60);
+  items.push({ id: 'reply', type: 'agentMessage', text: 'New' });
+  hub.push('item/completed', { threadId: 't' });
+  await until(() => patches.length === 1);
+  const patch = patches[0];
+  assert.equal(patch[threadItemKey('turn', 'reply')].text, 'New');
+  assert.equal(Object.hasOwn(patch, threadItemKey('turn', 'tool-79')), false);
+  assert.equal(patch[threadItemKey('turn', 'tool-20')], null);
+  assert.equal(patch['turn:turn'].itemKeys.at(-1), threadItemKey('turn', 'reply'));
+  assert.deepEqual(feed.recover({ threadId: 't', view: 'window', streamId: initial.streamId, since: initial.seq }), { patches });
+  const newest = feed.recover({ threadId: 't', view: 'window' }).snapshot;
+  assert.equal(newest[threadItemKey('turn', 'reply')].text, 'New');
+  assert.equal(Object.hasOwn(newest, threadItemKey('turn', 'tool-20')), false);
+});
+
+test('shared history and browser events keep replies and cursors while deferring tool output and image data', async t => {
   const result = 'A'.repeat(4 * 1024 * 1024);
   const image = { id: 'image', type: 'imageGeneration', status: 'completed', savedPath: '/generated/image.png', result };
   const reply = { id: 'reply', type: 'agentMessage', text: 'Progress after generating two images' };
   const attached = { id: 'user', type: 'userMessage', content: [{ type: 'image', url: 'data:image/png;base64,ABCD' }] };
-  const turn = { id: 'large', status: 'completed', itemsView: 'full', items: [attached, image, { ...image, id: 'image-2' }, reply] };
+  const command = { id: 'command', type: 'commandExecution', command: 'synthetic example', aggregatedOutput: 'X'.repeat(2 * 1024 * 1024) };
+  const turn = { id: 'large', status: 'completed', itemsView: 'full', items: [attached, image, { ...image, id: 'image-2' }, command, reply] };
   const older = { id: 'older', status: 'completed', itemsView: 'full', items: [{ ...reply, id: 'older-reply' }] };
   const queries = [];
   const runtime = { isOwned: () => false, async request(method, params) {
@@ -76,15 +134,21 @@ test('shared history keeps full replies and cursors when generated images exceed
   assert.deepEqual(queries, ['full']);
   assert.equal(snapshot.nextCursor, 'older-page');
   assert.deepEqual(snapshot.turnIds, ['large', 'older']);
-  const { result: _result, ...metadata } = image;
-  assert.deepEqual(snapshot['turn:large'].items, [attached, metadata, { ...metadata, id: 'image-2' }, reply]);
+  const metadata = { id: image.id, type: 'imageGeneration', status: 'completed', deferred: true };
+  const items = snapshot['turn:large'].items;
+  assert.deepEqual(items[0].content, [{ type: 'image', deferred: true }]);
+  assert.deepEqual(items[1], metadata);
+  assert.equal(items[3].deferred, true);
+  assert.deepEqual(items.at(-1), reply);
+  assert.ok(Buffer.byteLength(JSON.stringify(snapshot)) < 2048);
   assert.equal(snapshot['turn:large'].itemsView, 'full');
   assert.equal(turn.items[1].result, result);
 
-  const itemEvent = hub.push('item/completed', { threadId: 't', item: image });
-  const turnEvent = hub.push('turn/completed', { threadId: 't', turn });
-  assert.deepEqual(itemEvent.params.item, metadata);
-  assert.deepEqual(turnEvent.params.turn.items, snapshot['turn:large'].items);
+  const itemEvent = transcriptEvent('item/completed', { threadId: 't', item: image });
+  const turnEvent = transcriptEvent('turn/completed', { threadId: 't', turn });
+  assert.deepEqual(itemEvent.item, metadata);
+  assert.deepEqual(turnEvent.turn.items, items);
+  assert.equal(transcriptEvent('item/commandExecution/outputDelta', { delta: command.aggregatedOutput }), null);
 });
 
 test('cold history cannot turn an external active session into an interrupted verdict', async t => {
@@ -106,6 +170,26 @@ test('cold history cannot turn an external active session into an interrupted ve
   const changed = await sync({ threadId: 't', revision: first.revision });
   assert.equal(changed.unchanged, false); assert.equal(reads, 2);
   assert.equal(changed.turns[0].items[0].text, 'Update 2');
+});
+
+test('oversized transcripts keep full messages and a cursor for multiple turns', async () => {
+  const text = 'X'.repeat(7 * 1024 * 1024);
+  const turns = Array.from({ length: 5 }, (_, index) => ({
+    id: `turn-${index}`, status: 'completed', itemsView: 'full',
+    items: [{ id: `reply-${index}`, type: 'agentMessage', text: index === 0 ? text : `Reply ${index}` }],
+  }));
+  const queries = [];
+  const runtime = { isOwned: () => false, async request(method, params) {
+    if (method === 'thread/read') return { thread: { id: 't' } };
+    assert.equal(method, 'thread/turns/list');
+    queries.push([params.limit, params.itemsView]);
+    return { data: turns.slice(0, params.limit), nextCursor: params.limit < turns.length ? `cursor-${params.limit}` : null };
+  } };
+  const page = await createThreadSync(runtime, new EventHub()).read('t', 8, 'transcript');
+  assert.deepEqual(queries, [[8, 'full'], [2, 'full']]);
+  assert.deepEqual(page.turns.map(turn => turn.id), ['turn-0', 'turn-1']);
+  assert.equal(page.turns[0].items[0].text.length, text.length);
+  assert.equal(page.page.nextCursor, 'cursor-2');
 });
 
 test('loaded shared instance supplies runtime truth and rechecks in-memory text before disk flush', async () => {

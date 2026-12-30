@@ -5,7 +5,7 @@ import { JSDOM } from 'jsdom';
 import { RateLimits } from '../client/components/rate-limits.js';
 import { EventHub } from '../host/events.js';
 import { createRateLimits } from '../host/rate-limits.js';
-import { RATE_LIMITS_PATCH, RATE_LIMITS_SNAPSHOT, RATE_LIMITS_TOPIC } from '../shared/rate-limits.js';
+import { RATE_LIMITS_PATCH, RATE_LIMITS_SNAPSHOT, RATE_LIMITS_TOPIC, accountRateLimitsTopic } from '../shared/rate-limits.js';
 
 const h = React.createElement;
 const primary = { usedPercent: 24, windowDurationMins: 300, resetsAt: 1_796_000_000 };
@@ -57,8 +57,21 @@ test('one read serves concurrent MEK followers and merges sparse updates while p
   }] }]);
   signal.abort();
   stop();
-  assert.equal(hub.listeners.size, 0);
+  const reopened = channel();
+  const stopReopened = service.follow(reopened);
+  assert.equal(reopened.updates[0][1].buckets[0].primary.usedPercent, 36);
   assert.equal(requests, 1);
+  stopReopened();
+  hub.push('account/updated');
+  const afterAccountChange = channel();
+  service.follow(afterAccountChange);
+  assert.equal(afterAccountChange.updates[0][1].status, 'loading');
+  await Promise.resolve();
+  assert.equal(requests, 2);
+  resolve({ rateLimits: { secondary: weekly } });
+  await service.read();
+  service.close();
+  assert.equal(hub.listeners.size, 0);
 });
 
 test('credential changes clear the display and prevent an older in-flight response from restoring it', async () => {
@@ -137,6 +150,30 @@ test('without shared events the panel reads once on connection and displays a ma
   await act(async () => node.querySelector('button').click());
   assert.equal(reads, 2);
   assert.equal(node.querySelector('summary').textContent, '58');
+});
+
+test('an additional account uses its own quota topic and identity in the footer', async t => {
+  const account = { id: '1e7a120b-32ce-4f5b-b167-e0d2bda23405', label: 'extra@example.test', color: 'rose' };
+  let listener, reads = 0;
+  const node = await render(t, {
+    connected: true, compact: true, account,
+    client: { rateLimits: async () => { reads++; return snapshot; } },
+    sharedEvents: { topicFamilies: true, subscribe(topic, handler) {
+      assert.equal(topic, accountRateLimitsTopic(account.id));
+      listener = handler;
+      return () => {};
+    } },
+  });
+  await act(async () => listener(RATE_LIMITS_SNAPSHOT, snapshot));
+  const summary = node.querySelector('summary');
+  assert.equal(summary.getAttribute('aria-label'), 'Codex 额度 · extra@example.test · 5 小时额度剩余 76% · 周额度剩余 58%');
+  assert.equal(summary.dataset.accountColor, 'rose');
+  assert.equal(summary.textContent, '76/58');
+  assert.match(node.querySelector('.cp-usage-detail').textContent, /extra@example\.test/);
+  assert.equal(reads, 0);
+  assert.equal(node.querySelector('.cp-quota-card-use'), null);
+  await act(async () => listener(RATE_LIMITS_SNAPSHOT, { ...snapshot, buckets: [{ ...snapshot.buckets[0], primary: null }] }));
+  assert.equal(summary.textContent, '58');
 });
 
 test('opening the reset-card view is read-only and explicit confirmation uses only the selected mock card', async t => {

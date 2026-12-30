@@ -1,4 +1,4 @@
-import { Desk, ChatTabs, ChoiceGroup, handoffContent, taskState } from './components/desk.js';
+import { Desk, ChatTabs, ChoiceGroup, handoffContent, taskState, useOpenChatTabs } from './components/desk.js';
 import {AgentSettings,preference} from './agent-settings.js';
 import { projectFor } from '../shared/projects.js';
 import { ProjectDialog, useProjects } from './projects.js';
@@ -27,6 +27,7 @@ import { Dialog } from './components/dialog.js';
 import { ProjectActions } from './components/project-actions.js';
 import { SidebarUsage } from './components/agent-usage.js';
 import { DisclosurePopover } from './components/popover.js';
+import { LOCAL_CODEX_ACCOUNT, splitCodexThreadId } from '../shared/codex-accounts.js';
 
 export function Panel({ client, sharedEvents }) {
   const [health, setHealth] = useState(null);
@@ -37,6 +38,7 @@ export function Panel({ client, sharedEvents }) {
   const [source, setSource] = useState('');
   const [archived, setArchived] = useState(false);
   const [selectedId, setSelectedId] = useState(storedSelectedTab);
+  const [tabIds, setTabIds] = useOpenChatTabs(selectedId);
   const closeCurrentTabRef = useRef(null);
   const [busy, setBusy] = useState(false);
   const [sidebarOpen, setSidebarOpen] = useState(() => typeof window === 'undefined' || window.innerWidth > 760);
@@ -45,9 +47,29 @@ export function Panel({ client, sharedEvents }) {
   const [projectAction, setProjectAction] = useState(null);
   const closeProjectAction = useCallback(() => setProjectAction(null), []);
   const [newCwd, setNewCwd] = useState('');
+  const [newAccount, setNewAccount] = useState(LOCAL_CODEX_ACCOUNT);
+  const [accounts, setAccounts] = useState([{ id: LOCAL_CODEX_ACCOUNT, label: '本机默认' }]);
+  const accountsById = useMemo(() => new Map(accounts.map(account => [account.id, account])), [accounts]);
+  const [accountsError, setAccountsError] = useState('');
+  const accountRequest = useRef(0);
+  const refreshAccounts = useCallback(async () => {
+    if (!client.call) return;
+    const request = ++accountRequest.current;
+    try {
+      const rows = await client.call('codex.accounts');
+      if (request !== accountRequest.current) return;
+      if (Array.isArray(rows) && rows.length) setAccounts(rows);
+      setAccountsError('');
+    } catch (error) { if (request === accountRequest.current) setAccountsError(error.message); }
+  }, [client]);
   const [drafts, setDrafts] = useState({});
   const saveDraft = useCallback((id, draft) => setDrafts(previous => ({ ...previous, [id]: draft })), []);
-  const closeNew = useCallback(() => setShowNew(false), []);
+  const handoffRequest = useRef(null);
+  const closeNew = useCallback(() => {
+    handoffRequest.current?.abort();
+    setShowNew(false);
+  }, []);
+  useEffect(() => () => handoffRequest.current?.abort(), []);
 
   const [models, setModels] = useState([]);
   const [newProjectId, setNewProjectId] = useState('');
@@ -70,6 +92,7 @@ export function Panel({ client, sharedEvents }) {
   const [notices, setNotices] = useState([]);
 
   const connected = health?.status === 'connected';
+  useEffect(() => { if (connected) void refreshAccounts(); }, [connected, refreshAccounts]);
   const { items: nativeItems, cursor, navigation: nativeNavigation, loading, updating, stale, loadingMore, error: listError, knownCwds: nativeDirs, knownSources, refreshList, loadMore, updateReadState, updateTitle } = useSessionList({ client, connected, query: debouncedQuery, cwd, archived, setPresence });
 
   const agents = useAgents(client, sharedEvents, connected);
@@ -81,13 +104,54 @@ export function Panel({ client, sharedEvents }) {
   const workspace = () => { setManage(false); setSpaces(true); };
   const [manage, setManage] = useState(false);
   const [transfer, setTransfer] = useState(null);
+  const fallbackThreadId = showNew && transfer?.source.agentId === 'codex' &&
+    ['recent', 'all'].includes(transfer.choice) && !transfer.parts.length ? transfer.source.id : null;
+  useEffect(() => {
+    if (!fallbackThreadId || typeof client.turns !== 'function') return;
+    const controller = new AbortController();
+    setTransfer(previous => ({ ...previous, readingText: true, textError: false }));
+    function complete(content, textError = false) {
+      if (controller.signal.aborted) return;
+      setTransfer(previous => {
+        if (previous?.source.id !== fallbackThreadId || !['recent', 'all'].includes(previous.choice)) return previous;
+        const text = previous.choice === 'all' ? content?.parts.join('\n\n').slice(-30000) : content?.recent;
+        return { ...previous, ...content, text: previous.text || text || '', readingText: false, textError };
+      });
+    }
+    void client.turns({ threadId: fallbackThreadId, limit: 10, view: 'transcript' }, controller.signal)
+      .then(page => complete(handoffContent([...(page.turns ?? [])].reverse())), () => complete(null, true));
+    return () => controller.abort();
+  }, [client, fallbackThreadId]);
   function handoff(turns) {
     const { agentId = 'codex', id, title, cwd, projectId } = selectedThread;
     openNew(projectId);
     setNewCwd(selectedThread.missingDirectory ? '' : cwd);
     setEngine(agents.catalog.find(a => a.available && agentEnabled(a) && a.id !== agentId)?.id || null);
     setIsolate(false);
-    setTransfer({source:{agentId,id,title}, ...handoffContent(turns)});
+    const source = { agentId, id, title };
+    const content = handoffContent(turns);
+    if (agentId !== 'codex' || !client.call) {
+      setTransfer({ source, ...content, choice: 'recent' });
+      return;
+    }
+    const controller = new AbortController();
+    handoffRequest.current = controller;
+    setTransfer({ source, ...content, choice: 'lookup', text: '' });
+    function complete(result) {
+      if (controller.signal.aborted) return;
+      const pathText = result?.path ? [
+        '请只读查看以下 Codex 对话记录，确认原任务、已完成事项和待办，然后继续推进。',
+        '先看最近几轮，需要时再查更早的内容。如果路径无法读取，请告诉我。',
+        '',
+        '对话路径：' + result.path,
+        '原工作目录：' + (result.cwd || cwd),
+      ].join('\n') : null;
+      setTransfer(previous => previous && {
+        ...previous, pathText,
+        ...(previous.choice === 'lookup' && { choice: pathText ? 'path' : 'recent', text: pathText || previous.recent }),
+      });
+    }
+    void client.call('thread.handoffSource', { threadId: id }, controller.signal).then(complete, () => complete(null));
   }
   const [newError, setNewError] = useState('');
   const projects=useProjects(client,sharedEvents);
@@ -114,7 +178,7 @@ export function Panel({ client, sharedEvents }) {
 
   async function start(event) {
     event.preventDefault();
-    if (busy) return;
+    if (busy || transfer?.choice === 'lookup' || transfer?.readingText) return;
     setBusy(true);
     setNewError('');
     try {
@@ -132,9 +196,10 @@ export function Panel({ client, sharedEvents }) {
         if (transfer) saveDraft(id, {text:'接力自 ' + transfer.source.agentId + ' · ' + (transfer.source.title || transfer.source.id) + '\n\n' + transfer.text});
       };
       let id;
-      if (engine === 'codex') id = await createThread(directory, projectId, prepare);
+      if (engine === 'codex') id = await createThread(directory, projectId, prepare, newAccount === LOCAL_CODEX_ACCOUNT ? undefined : newAccount);
       else {
-        const result = await client.call('agents.create', {agentId:engine, source:transfer?.source, cwd:directory, projectId:projectId || undefined});
+        const result = await client.call('agents.create', {agentId:engine, source:transfer?.source, cwd:directory, projectId:projectId || undefined,
+          ...(newAccount !== LOCAL_CODEX_ACCOUNT && { accountId: newAccount })});
         id = result.threadId;
         prepare(id);
         await agents.refresh();
@@ -161,10 +226,15 @@ export function Panel({ client, sharedEvents }) {
 
   const streaming = useEvents({
     client, sharedEvents, connected, pushNotice, setLiveByThread, setPresence, setApprovals, setLocalActivity, onListChanged: refreshList, onReadState: updateReadState, onTitleChanged: updateTitle,
-    onReset: () => setRecoveryRevision(revision => revision + 1),
+    onReset: () => { setRecoveryRevision(revision => revision + 1); void refreshAccounts(); },
+    onAccountsChanged: ({ refreshThreads }) => {
+      void refreshAccounts();
+      if (refreshThreads) void refreshList({ force: true });
+    },
     onHealth: value => { setHealth(value); setHealthError(''); },
-    onExternalActivity: (id, running) => setExternalActivity(previous =>
-      id ? { ...previous, [id]: running } : {}),
+    onExternalActivity: (id, running, accountId) => setExternalActivity(previous =>
+      id ? { ...previous, [id]: running } : accountId ? Object.fromEntries(Object.entries(previous)
+        .filter(([key]) => splitCodexThreadId(key).accountId !== accountId)) : {}),
   });
 
   /* ---- health ---- */
@@ -200,11 +270,13 @@ export function Panel({ client, sharedEvents }) {
   }, [loadHealth, streaming]);
 
   /* ---- models ---- */
+  const selectedAccount = splitCodexThreadId(selectedId).accountId;
   useEffect(() => {
     if (!connected) return undefined;
     let cancelled = false;
+    setModels([]);
     void client
-      .models()
+      .models(selectedAccount === LOCAL_CODEX_ACCOUNT ? undefined : selectedAccount)
       .then((result) => {
         if (!cancelled) setModels(result.data ?? []);
       })
@@ -212,7 +284,7 @@ export function Panel({ client, sharedEvents }) {
     return () => {
       cancelled = true;
     };
-  }, [client, connected]);
+  }, [client, connected, selectedAccount]);
 
   /* ---- search debounce ---- */
   useEffect(() => {
@@ -232,7 +304,7 @@ export function Panel({ client, sharedEvents }) {
     return () => window.removeEventListener('keydown', closeTabBeforeBrowser);
   }, []);
 
-  const { resume, release, createThread, renameThread, archiveThread, pinThread, deleteThread, sendMessage, steer, interrupt, queueAdd, queueList, reconcile, applySettings, decide, releaseRuntime } = useActions({ client, pushNotice, setBusy, setPresence, setOccupied, setThreadRuntime, refreshList, knownCwds, setSelectedId, runtimeMap, setRuntimeMap, setHealth, setLiveByThread, setApprovals });
+  const { resume, release, createThread, renameThread, archiveThread, pinThread, deleteThread, sendMessage, steer, interrupt, queueAdd, queueList, queueRemove, reconcile, applySettings, decide, releaseRuntime } = useActions({ client, pushNotice, setBusy, setPresence, setOccupied, setThreadRuntime, refreshList, knownCwds, setSelectedId, runtimeMap, setRuntimeMap, setHealth, setLiveByThread, setApprovals });
   const selectedRow = nativeItems.find(item => item.id === selectedId) ?? selectedAgent;
   const selectedThread = selectedRow && projectThread(selectedRow);
   const onPin = typeof client.pin === 'function' ? pinThread : undefined;
@@ -301,6 +373,8 @@ export function Panel({ client, sharedEvents }) {
     listBody = h(SessionRows, {
       key:filterActive || view !== 'all' ? 'filtered' : 'default',
       rows,
+      accountsById,
+      agentAccounts: agents.accounts,
       selectedId,
       selectedProjectId: selectedThread?.projectId,
       menuProjectId: projectAction?.project.projectId,
@@ -325,7 +399,10 @@ export function Panel({ client, sharedEvents }) {
     });
 
   function openNew(projectId) {
+    handoffRequest.current?.abort();
     setTransfer(null); setIsolate(preference('isolate'));
+    setNewAccount(LOCAL_CODEX_ACCOUNT);
+    void refreshAccounts();
     const selected = selectedThread;
     const project = navigation?.projects.find(project => project.id === (projectId || selected?.projectId || navigation.selectedProjectId));
     setNewError('');
@@ -334,13 +411,16 @@ export function Panel({ client, sharedEvents }) {
     setNewCwd(project?.roots[0] || (!projectId && selected?.cwd) || ''); setShowNew(true);
   }
   const available = agents.catalog.filter(agent => agent.available && agentEnabled(agent));
+  const accountOptions = engine === 'codex' ? accounts : agents.accounts[engine] || [];
+  const hasAccountChoice = engine === 'codex' || Boolean(available.find(agent => agent.id === engine)?.capabilities?.multipleAccounts);
   const unreadApprovals = [
     ...approvals.filter(request => request.threadId !== selectedId),
     ...agents.sessions.filter(row => row.id !== selectedId && row.status === 'waiting-approval').map(row => ({threadId:row.id})),
   ];
   const refreshFailed = Boolean(rows.length && listError);
   const listFeedback = refreshFailed ? '列表更新失败' : stale && !connected ? '已显示上次列表' : '';
-  const tabs = h(ChatTabs, { tasks, projects: navigation.projects, selectedId, select, drafts, closeCurrentRef: closeCurrentTabRef });
+  const tabs = h(ChatTabs, { tasks, projects: navigation.projects, selectedId, select, drafts, closeCurrentRef: closeCurrentTabRef,
+    ids: tabIds, onCloseTab: id => setTabIds(previous => previous.filter(key => key !== id)) });
   return h('div', { className: 'cp-root' }, h('style', null, CSS),
     h('div', { className: 'cp-main' },
       sidebarOpen ? h('button', { className: 'cp-sidebar-backdrop', 'aria-label': '关闭聊天列表', onClick: () => setSidebarOpen(false) }) : null,
@@ -349,7 +429,7 @@ export function Panel({ client, sharedEvents }) {
           h('button', { className:'cp-brand', onClick:home, title:'工作台' }, h(Icon,{name:'command',size:21}),h('strong',null,'MEK Agents')),
           h('span',{className:'cp-spacer'}),
           h('button', { className:'cp-icon-btn', 'aria-label': refreshFailed ? '重试' : '刷新', title: healthError || '刷新聊天列表', onClick: () => { void loadHealth(); void refreshList({ force: true }); }, disabled: busy }, h(Icon, { name:'refresh', size:16 })),
-          client.call && h('button',{className:'cp-icon-btn','aria-label':'Agent 管理',title:'设置与 Agent 管理',onClick:()=>{agents.detect();setManage('agents');}},h(Icon,{name:'settings',size:17})),
+          client.call && h('button',{className:'cp-icon-btn','aria-label':'Agent 管理',title:'设置与 Agent 管理',onClick:()=>{agents.detect();void refreshAccounts();setManage('agents');}},h(Icon,{name:'settings',size:17})),
           h(DisclosurePopover, { summary: { 'aria-label': '筛选聊天', title: archived ? '正在查看已归档聊天' : '筛选聊天', className: filterActive ? 'active' : '' }, trigger: h(Icon, { name: 'filter', size: 15 }) },
             h('div', { className: 'cp-popover cp-filter-popover' },
               h('label',null,'Agent',h('select',{className:'cp-select',value:filter,onChange:e=>setFilter(e.target.value),'aria-label':'按 Agent 筛选'},
@@ -374,25 +454,27 @@ export function Panel({ client, sharedEvents }) {
         client.call && h('button',{className:'cp-spaces',onClick:workspace},h(Icon,{name:'branch',size:16}),'工作空间',h('span',{className:'cp-spacer'}),h(Icon,{name:'chevron',size:13})),
         h('div', { className: 'cp-sidebar-footer' },
           listFeedback && h('span',{className:'cp-list-status',role:'status'},listFeedback),
-          h(SidebarUsage,{client,catalog:sidebarOpen ? agents.catalog : [],sharedEvents,connected:connected && sidebarOpen,details:()=>setManage('agents')}))),
+          h(SidebarUsage,{client,catalog:sidebarOpen ? agents.catalog : [],accounts,agentAccounts:agents.accounts,sharedEvents,connected:connected && sidebarOpen,
+            details:()=>{void refreshAccounts();setManage('agents');}}))),
       h('div', {className:'cp-stage'},
       selectedAgent ? h(AgentChat, { key:selectedId, client, home, handoff, workspace, tabs, row:selectedAgent, toggle:()=>setSidebarOpen(v=>!v),
         draft:drafts[selectedId]?.text, images:drafts[selectedId]?.images, save:(text,images)=>saveDraft(selectedId,{text,images}), refresh:agents.refresh }) :
       h(Conversation, {
         handoff: selectedThread && handoff, workspace, tabs, key: selectedId || 'empty', client, threadId: selectedId, connected: selectedId ? connected : canStart, streaming, sharedEvents, onObservation: observeThread, onReadState: updateReadState, globalBusy: busy,
-        title: selectedThread?.title, occupied: Boolean(occupied[selectedId]), runtime: selectedId ? runtimeFor(selectedId) : null, live, recoveryRevision,
+        title: selectedThread?.title, accountLabel: selectedAccount !== LOCAL_CODEX_ACCOUNT ? accountsById.get(selectedAccount)?.label : null,
+        occupied: Boolean(occupied[selectedId]), runtime: selectedId ? runtimeFor(selectedId) : null, live, recoveryRevision,
         approvals: approvals.filter(request => request.threadId === selectedId), models, notices,
         onToggleSidebar: () => setSidebarOpen(value => !value), home,
         desk: !selectedId && h(Desk,{threads:visible,projects:navigation.projects,select,filtered:filterActive || view !== 'all',reset:resetFilters}),
         draftSnapshot: drafts[selectedId], onDraftChange: saveDraft,
         onResume: resume, onRelease: release, onSend: sendMessage, onSteer: steer, onInterrupt: interrupt,
-        onQueue: queueAdd, onQueueList: queueList, onRefreshReconcile: reconcile,
+        onQueue: queueAdd, onQueueList: queueList, onQueueRemove: queueRemove, onRefreshReconcile: reconcile,
         onDismissNotice: index => setNotices(previous => previous.filter((_, i) => i !== index)),
         onDecide: decide, onApplySettings: applySettings, archivedView: archived, onRename: renameThread,
         onPin, pinned: selectedThread?.pinned,
         onArchive: id => archiveThread(id, false), onUnarchive: id => archiveThread(id, true), onDelete: deleteThread,
       }))),
-    showHistory && h(HistoryDialog,{client,catalog:agents.catalog,close:()=>setShowHistory(false),onSelect:async id=>{
+    showHistory && h(HistoryDialog,{client,catalog:agents.catalog,accounts:agents.accounts,close:()=>setShowHistory(false),onSelect:async id=>{
       await agents.refresh();
       setShowHistory(false);
       resetFilters();
@@ -402,18 +484,50 @@ export function Panel({ client, sharedEvents }) {
     projectAction ? h(ProjectActions, { ...projectAction, key: projectAction.project.projectId, client, projects, sections: navigation?.sections, onClose: closeProjectAction,
       onChanged: () => { projects.refresh(); void agents.refresh(); void refreshList({ force: true }); }, onNotice: pushNotice }) : null,
     spaces && h(Workspaces,{client,onClose:()=>setSpaces(false),onUse:path=>{setSpaces(false);openNew();setNewCwd(path);setNewProjectId('');}}),
-    manage && h(AgentSettings,{client,agents,initial:manage,workspace,close:()=>setManage(false)}),
-    showNew ? h(Dialog, { className:'cp-create', title: transfer ? '接力到其他 Agent' : '新聊天', onClose: closeNew }, h('form', { onSubmit:start },
-      h(ChoiceGroup, {label:'选择 Agent',value:engine,onChange:setEngine,
+    manage && h(AgentSettings,{client,agents,openAccountAgent:manage==='accounts' ? engine : undefined,workspace,close:()=>setManage(false),
+      codexAccounts: { rows:accounts, error:accountsError, refresh:refreshAccounts, sharedEvents,
+        onChanged: (patch, refreshThreads) => {
+          setAccounts(previous => previous.map(row => row.id === patch.id ? { ...row, ...patch } : row));
+          if (refreshThreads) {
+            setNewAccount(previous => previous === patch.id ? LOCAL_CODEX_ACCOUNT : previous);
+            void refreshList({ force: true });
+          }
+        },
+        onLinked: account => {
+          setAccounts(previous => previous.some(row => row.id === account.id)
+            ? previous.map(row => row.id === account.id ? { ...row, ...account, signedIn: true } : row)
+            : [...previous, { ...account, signedIn: true }]);
+          if (showNew) { setNewAccount(account.id); setManage(false); }
+          void refreshList({ force: true });
+        } }}),
+    showNew && !manage ? h(Dialog, { className:'cp-create', title: transfer ? '接力到其他 Agent' : '新聊天', onClose: closeNew }, h('form', { onSubmit:start },
+      h(ChoiceGroup, {label:'选择 Agent',value:engine,onChange:id=>{setEngine(id);setNewAccount(LOCAL_CODEX_ACCOUNT);},
         options:available.length ? available : [{id:'none',name:'请先在设置中启用 Agent',disabled:true}]}),
+      hasAccountChoice && client.call && h('div', { className:'cp-as-pref-row' },
+        h('label', null, engine === 'codex' ? 'Codex 账号' : '账号', h('select', { className:'cp-select', value:newAccount, onChange:event=>setNewAccount(event.target.value) },
+          (accountOptions.length ? accountOptions : [{id:LOCAL_CODEX_ACCOUNT,label:'本机默认'}]).map(account=>h('option', {
+            key:account.id,value:account.id,disabled:account.id !== LOCAL_CODEX_ACCOUNT && (account.signedIn === false || account.enabled === false),
+          },account.label)))),
+        h('button',{type:'button',className:'cp-btn',onClick:()=>setManage('accounts')},'管理账号')),
       transfer && h('div',null,
         h('p',{className:'cp-dialog-hint'},'交接内容仅填入新会话草稿，检查后再发送。'),
-        h('select',{className:'cp-select','aria-label':'选择交接内容',defaultValue:'recent',onChange:e=>{
-          const k=e.target.value;
-          setTransfer({...transfer,text:(k==='recent'?transfer.recent:k==='all'?transfer.parts.join('\n\n'):transfer.parts[Number(k)]||'').slice(-30000)});
-        }},h('option',{value:'recent'},'最近任务和回复'),h('option',{value:'all'},'最近十轮文字'),
-          ...transfer.parts.map((v,i)=>h('option',{key:i,value:i},v.slice(0,45)))),
-        h('textarea',{'aria-label':'接力草稿',className:'cp-search',style:{height:120,width:'100%',marginTop:8},maxLength:30000,value:transfer.text,onChange:e=>setTransfer({...transfer,text:e.target.value})})),
+        transfer.readingText && h('p', { className: 'cp-dialog-hint', role: 'status' }, '正在读取历史文字…'),
+        transfer.textError && h('p', { className: 'cp-dialog-hint', role: 'status' }, '历史文字暂时无法读取，可手动填写。'),
+        transfer.pathText === null && h('p', { className: 'cp-dialog-hint', role: 'status' }, '本地对话文件当前不可读，可按文字交接。'),
+        h('select', { className: 'cp-select', 'aria-label': '选择交接内容', value: transfer.choice, onChange: event => {
+          const choice = event.target.value;
+          const text = { path: transfer.pathText, recent: transfer.recent, all: transfer.parts.join('\n\n') }[choice]
+            ?? transfer.parts[Number(choice)] ?? '';
+          setTransfer({ ...transfer, choice, text: text.slice(-30000), readingText: false, textError: false });
+        } },
+          transfer.choice === 'lookup' && h('option', { value: 'lookup', disabled: true }, '正在查找对话文件…'),
+          transfer.pathText && h('option', { value: 'path' }, '按对话路径'),
+          h('option', { value: 'recent' }, '最近任务和回复'),
+          h('option', { value: 'all' }, '最近十轮文字'),
+          ...transfer.parts.map((text, index) => h('option', { key: index, value: index }, text.slice(0,45)))),
+        h('textarea', {'aria-label': '接力草稿', className: 'cp-search', style: { height: 120, width: '100%', marginTop: 8 },
+          maxLength: 30000, value: transfer.text, disabled: transfer.choice === 'lookup',
+          onChange: event => setTransfer({ ...transfer, text: event.target.value }) })),
       engine !== 'codex' && h('small',{className:'cp-dialog-hint'},'沿用该 CLI 的权限设置，只有引擎发起的审批会在这里显示。'),
       newError && h('p',{role:'alert'},newError),
       h('label', null, '项目', h('select', { className: 'cp-select', 'aria-label': '选择项目', value: newProjectId, onChange: event => { setNewProjectId(event.target.value); const project = navigation?.projects.find(project => project.id === event.target.value); if (project?.roots[0]) setNewCwd(project.roots[0]); } },
@@ -423,7 +537,7 @@ export function Panel({ client, sharedEvents }) {
         options:[{id:'shared',name:'当前目录',icon:'folder'},{id:'isolated',name:'独立 Worktree',icon:'branch'}]}),
       client.call && h('p',{className:'cp-dialog-hint'},isolate?'从 HEAD 创建独立目录，不包含当前未提交的修改。':'直接在上方目录中工作，共用这里的文件和修改。'),
       !isolate && [...agents.sessions, ...nativeItems].some(s=>s.cwd===newCwd && runningOf(s)) && h('p',{role:'alert'},'此目录有任务正在执行，并行修改建议使用独立 Worktree。'),
-      engine !== 'codex' && !transfer && !isolate && h(NativeHistory,{key:engine+newCwd,client,agentId:engine,cwd:newCwd,onSelect:async id=>{if(newProjectId)projects.apply(await client.call('project.assign',{threadId:id,projectId:newProjectId}));await agents.refresh();setSelectedId(id);closeNew();if(window.innerWidth<=760)setSidebarOpen(false);}}),
+      engine !== 'codex' && !transfer && !isolate && h(NativeHistory,{key:engine+':'+newAccount+':'+newCwd,client,agentId:engine,accountId:newAccount,cwd:newCwd,onSelect:async id=>{if(newProjectId)projects.apply(await client.call('project.assign',{threadId:id,projectId:newProjectId}));await agents.refresh();setSelectedId(id);closeNew();if(window.innerWidth<=760)setSidebarOpen(false);}}),
       h('datalist', { id: 'cp-known-projects' }, knownCwds.map(value => h('option', { key: value, value }))),
-      h('div', { className: 'cp-dialog-actions' }, h('button', { type: 'button', className: 'cp-btn', onClick: closeNew }, '取消'), h('button', { className: 'cp-btn primary', disabled: busy || (engine === 'codex' ? !connected : !available.some(a=>a.id===engine)) || !newCwd.trim().startsWith('/') }, busy ? '创建中…' : '创建聊天')))) : null);
+      h('div', { className: 'cp-dialog-actions' }, h('button', { type: 'button', className: 'cp-btn', onClick: closeNew }, '取消'), h('button', { className: 'cp-btn primary', disabled: busy || transfer?.choice === 'lookup' || transfer?.readingText || (engine === 'codex' ? !connected : !available.some(a=>a.id===engine)) || !newCwd.trim().startsWith('/') }, busy ? '创建中…' : '创建聊天')))) : null);
 }

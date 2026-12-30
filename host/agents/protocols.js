@@ -7,7 +7,8 @@ import { RpcPeer } from '../transport.js';
 function processLines(spec, cwd, args, line, closed) {
   const child = spawnAgent(spec.command, args, {
     cwd,
-    env: { ...process.env, ...spec.env },
+    env: spec.isolatedEnv ? spec.env : { ...process.env, ...spec.env },
+    isolatedEnv: spec.isolatedEnv,
     stdio: 'pipe',
     windowsHide: true,
   }, spec.id || spec.name || 'agent');

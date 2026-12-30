@@ -19,6 +19,9 @@ export function createFiles(runtime, stateDir, config = {}, agentThread) {
     if (!thread?.cwd || !isAbsolute(thread.cwd)) throw badRequest('聊天没有有效工作目录');
     const roots = await Promise.all([thread.cwd, join(stateDir, 'uploads'), '/tmp', ...(Array.isArray(config.filePreviewRoots) ? config.filePreviewRoots : [])].filter(root => typeof root === 'string' && isAbsolute(root)).map(root => realpath(root).catch(() => null)));
     const path = await realpath(resolve(payload.baseDirectory || thread.cwd, link.path)).catch(error => { if (error.code === 'ENOENT') throw badRequest('文件不存在', 'file-not-found'); throw error; });
+    const protectedRoots = await Promise.all([config.codexAccountsDir, config.agentAccountsDir].filter(Boolean)
+      .map(root => realpath(root).catch(() => null)));
+    if (protectedRoots.some(root => root && inside(root, path))) throw badRequest('Agent 账号目录不能预览', 'outside-workspace');
     if (!roots.some(root => root && inside(root, path))) throw badRequest('文件超出当前聊天工作目录和预览目录', 'outside-workspace');
     const handle = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
     try {

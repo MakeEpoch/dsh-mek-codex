@@ -4,6 +4,12 @@ import { LineTransport } from './transport.js';
 import { badRequest } from './helpers.js';
 import { CLIENT_INFO, HANDSHAKE_TIMEOUT_MS, KILL_GRACE_MS, ENDPOINT } from './constants.js';
 
+function isolatedCodexEnv(home) {
+  const env = { ...process.env, CODEX_HOME: home };
+  for (const key of ['CODEX_API_KEY', 'OPENAI_API_KEY', 'CODEX_ACCESS_TOKEN', 'CODEX_SQLITE_HOME']) delete env[key];
+  return env;
+}
+
 function parseCodexVersion(userAgent) {
   if (typeof userAgent !== 'string') return null;
   const match = /(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)/.exec(userAgent);
@@ -116,13 +122,14 @@ export class CodexRuntime {
     if (this.child && this.state.status === 'connected') return this.snapshot();
     if (this.child) await this.stopOnce({ silent: true });
 
-    const bin = findAgent(this.config.stateDir || '.', 'codex', this.config.codexBin || process.env.CODEX_BIN);
+    const bin = findAgent(this.config.installDir || this.config.stateDir || '.', 'codex', this.config.codexBin || process.env.CODEX_BIN);
     if (!bin) return this.setState({ status: 'not-installed', detail: '未找到 OpenAI Codex CLI，请配置 codexBin' });
     this.setState({ status: 'connecting', detail: `正在启动 ${bin} app-server`, lastError: null, codexVersion: null });
 
     let child;
     try {
-      child = spawnAgent(bin, ['app-server', '--stdio'], { stdio: ['pipe', 'pipe', 'pipe'], env: process.env }, 'codex');
+      const env = this.config.codexHome ? isolatedCodexEnv(this.config.codexHome) : process.env;
+      child = spawnAgent(bin, ['app-server', '--stdio'], { stdio: ['pipe', 'pipe', 'pipe'], env }, 'codex');
     } catch (error) {
       return this.setState({ status: 'start-failed', detail: `无法启动 ${bin}`, lastError: String(error.message ?? error) });
     }

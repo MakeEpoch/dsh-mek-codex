@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { RATE_LIMITS_PATCH, RATE_LIMITS_SNAPSHOT } from '../shared/rate-limits.js';
+import { QUOTA_CACHE_MS, RATE_LIMITS_PATCH, RATE_LIMITS_SNAPSHOT } from '../shared/rate-limits.js';
 import { badRequest } from './helpers.js';
 
 const idle = { status: 'loading', buckets: [], resetCredits: null };
@@ -209,7 +209,7 @@ function createResetCards(runtime, hub, refreshLimits) {
 }
 
 export function createRateLimits(runtime, hub) {
-  let state = idle, pending, generation = 0, stopHub;
+  let state = idle, pending, generation = 0, stopHub, updatedAt = 0;
   const followers = new Set();
 
   function publish(next) {
@@ -222,11 +222,14 @@ export function createRateLimits(runtime, hub) {
   function invalidate(next) {
     generation++;
     pending = undefined;
+    updatedAt = 0;
     publish(next);
   }
 
-  function read() {
+  function read({ force = false } = {}) {
+    stopHub ??= hub.subscribe(observe);
     if (pending) return pending.promise;
+    if (!force && state.status === 'ready' && Date.now() - updatedAt < QUOTA_CACHE_MS) return Promise.resolve(state);
     const epoch = runtime.snapshot().epoch;
     const request = { generation, updates: new Map() };
     pending = request;
@@ -235,6 +238,7 @@ export function createRateLimits(runtime, hub) {
       .then(response => {
         if (request.generation !== generation || epoch !== runtime.snapshot().epoch) throw unavailable();
         const next = readSnapshot(response, request.updates);
+        updatedAt = Date.now();
         publish(next);
         return next;
       }).catch(() => {
@@ -252,7 +256,7 @@ export function createRateLimits(runtime, hub) {
     if (method === 'account/updated' || method === 'runtime/changed') {
       const connected = runtime.snapshot().status === 'connected';
       invalidate(connected ? idle : { ...idle, status: 'unavailable' });
-      if (connected) void read().catch(() => {});
+      if (connected && followers.size) void read().catch(() => {});
     } else if (method === 'account/rateLimits/updated' && params?.rateLimits) {
       const update = bucketOf(params.rateLimits);
       if (pending) pending.updates.set(update.id, mergeBucket(pending.updates.get(update.id), update));
@@ -268,21 +272,15 @@ export function createRateLimits(runtime, hub) {
   function follow(output, signal) {
     if (signal?.aborted) return;
     const first = !followers.size;
-    if (first) state = idle;
     followers.add(output);
     output.snapshot(RATE_LIMITS_SNAPSHOT, state);
     if (first) {
-      stopHub = hub.subscribe(observe);
       if (runtime.snapshot().status === 'connected') void read().catch(() => {});
       else publish({ ...idle, status: 'unavailable' });
     }
     const stop = () => {
       if (!followers.delete(output)) return;
       signal?.removeEventListener('abort', stop);
-      if (!followers.size) {
-        stopHub?.();
-        invalidate(idle);
-      }
     };
     signal?.addEventListener('abort', stop, { once: true });
     return stop;
@@ -290,7 +288,14 @@ export function createRateLimits(runtime, hub) {
 
   const resetCards = createResetCards(runtime, hub, () => {
     invalidate(state);
-    return read().catch(() => null);
+    return read({ force: true }).catch(() => null);
   });
-  return { read, follow, ...resetCards };
+  function close() {
+    stopHub?.();
+    stopHub = undefined;
+    followers.clear();
+    invalidate(idle);
+    resetCards.close();
+  }
+  return { ...resetCards, read, follow, close };
 }

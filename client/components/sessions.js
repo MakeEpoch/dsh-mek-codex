@@ -3,6 +3,7 @@ import React, { useState, useEffect, useRef, useMemo } from 'react';
 const h = React.createElement;
 import { sourceLabel, formatTime, lowerBound } from '../helpers.js';
 import { Icon } from './icon.js';
+import { LOCAL_CODEX_ACCOUNT, splitCodexThreadId } from '../../shared/codex-accounts.js';
 
 const GROUP_HEIGHT = 36;
 const SECTION_HEIGHT = 28;
@@ -17,8 +18,12 @@ function UnreadIndicator({ label = '待阅读' }) {
   return h('span', { className: 'cp-unread-dot', role: 'status', 'aria-label': label, title: label });
 }
 
-export function ThreadRow({ thread, selected, running, occupied, onSelect, standalone, onPin, onArchive, onMove, archived, actionsDisabled }) {
+export function ThreadRow({ thread, selected, running, occupied, onSelect, standalone, onPin, onArchive, onMove, archived, actionsDisabled, accountsById, agentAccounts }) {
   const unread = Boolean(thread.readState?.firstUnread);
+  const engine = thread.agentId || 'codex';
+  const accountId = thread.accountId ?? (engine === 'codex' ? splitCodexThreadId(thread.id).accountId : LOCAL_CODEX_ACCOUNT);
+  const account = engine === 'codex' ? accountsById?.get(accountId) : agentAccounts?.[engine]?.find(row => row.id === accountId);
+  const color = account?.color || (engine === 'codex' ? (accountId === LOCAL_CODEX_ACCOUNT ? 'blue' : 'teal') : undefined);
   const canPin = onPin && !archived;
   const pinLabel = thread.pinned ? '取消置顶' : '置顶聊天';
   const archiveLabel = archived ? '取消归档' : '归档聊天';
@@ -32,8 +37,9 @@ export function ThreadRow({ thread, selected, running, occupied, onSelect, stand
       title: `${thread.title}\n${thread.cwd} · ${sourceLabel(thread.sourceKind)} · ${formatTime(thread.updatedAt)}${unread ? ' · 待阅读' : ''}${occupied ? ' · 可能被其他客户端使用' : ''}`,
     }, h('span', { className:'cp-thread-info' },
       h('span', { className: 'cp-thread-title' }, thread.title),
-      h('small', { className:'cp-thread-meta', 'data-engine':thread.agentId || 'codex',
-        'data-label':[agentLabel(thread.agentId), thread.state, formatTime(thread.updatedAt)].filter(Boolean).join(' · ') })),
+      h('small', { className: 'cp-thread-meta', 'data-label': [thread.state, formatTime(thread.updatedAt)].filter(Boolean).join(' · ') },
+        h('span', { className: 'cp-thread-engine', 'data-label': agentLabel(engine), 'data-agent': engine,
+          'data-account-color': color, title: account?.loginLabel || account?.label }))),
       running ? h(RunningIndicator, { label: '运行中' }) : null,
       unread ? h(UnreadIndicator) : occupied ? h('span', { className: 'cp-occupied-dot', title: '可能被其他客户端使用' }) : null),
     canPin || onArchive ? h('div', { className: 'cp-thread-tools' },
@@ -42,7 +48,7 @@ export function ThreadRow({ thread, selected, running, occupied, onSelect, stand
       onArchive ? action(archiveLabel, archived ? 'unarchive' : 'archive', () => onArchive(thread.id, archived)) : null) : null);
 }
 
-export function SessionRows({ rows, selectedId, selectedProjectId, menuProjectId, runningOf, occupiedOf, onSelect, onAddProject, onNewInProject, onProjectActions, onPin, onArchive, onMove, archived, canCreate, hasMore, loadingMore, paginationPaused, paginationError, onLoadMore, resetKey, showAll }) {
+export function SessionRows({ rows, accountsById, agentAccounts, selectedId, selectedProjectId, menuProjectId, runningOf, occupiedOf, onSelect, onAddProject, onNewInProject, onProjectActions, onPin, onArchive, onMove, archived, canCreate, hasMore, loadingMore, paginationPaused, paginationError, onLoadMore, resetKey, showAll }) {
   const [folded, setFolded] = useState({});
   const [expanded, setExpanded] = useState({});
   const recent = rows.find(row => row.kind === 'section' && row.cwd === 'section:chats');
@@ -143,7 +149,7 @@ export function SessionRows({ rows, selectedId, selectedProjectId, menuProjectId
                   h(Icon, { name: 'chevron', size: 12, className: `cp-group-chevron${(folded[row.cwd] ?? row.defaultCollapsed) ? '' : ' cp-rotated'}` }),
                   h(Icon, { name: 'folder', size: 16, className: 'cp-group-folder' }), h('span', { className: 'cp-group-name' }, row.label),
                   row.running ? h(RunningIndicator) : null,
-                  row.unread ? h(UnreadIndicator, { label: '有待阅读的聊天' }) : null),
+                  (folded[row.cwd] ?? row.defaultCollapsed) && row.unread ? h(UnreadIndicator, { label: '有待阅读的聊天' }) : null),
                 row.nativeId || onProjectActions ? h('div', { className: 'cp-project-tools' },
                   row.nativeId || row.local ? h('button', { type: 'button', className: 'cp-icon-btn', disabled: !canCreate,
                     title: `在 ${row.label} 中新建聊天`, 'aria-label': `在 ${row.label} 中新建聊天`, onClick: () => {
@@ -157,6 +163,8 @@ export function SessionRows({ rows, selectedId, selectedProjectId, menuProjectId
               ? h('button', { className: 'cp-show-more', onClick: () => setExpanded(previous => ({ ...previous, [row.cwd]: true })) }, `展开显示 · ${row.count}`)
             : h(ThreadRow, {
                 thread: row.thread,
+                accountsById,
+                agentAccounts,
                 selected: row.thread.id === selectedId,
                 running: runningOf?.(row.thread),
                 occupied: occupiedOf(row.thread.id),

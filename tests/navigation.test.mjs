@@ -6,6 +6,7 @@ import { join, resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { readDesktopState } from '../host/desktop-state.js';
 import { createHandlers } from '../host/handlers.js';
+import { EventHub } from '../host/events.js';
 import { desktopNavigation, mergeNavigation, classifyThread, createNavigation } from '../host/navigation.js';
 import { buildSessionRows } from '../client/helpers.js';
 
@@ -133,7 +134,7 @@ test('project edit and removal use native references and invalidate navigation',
     calls.push([method, params]);
     return method === 'project/update' ? { project: { name: params.name, roots: params.roots } } : {};
   } };
-  const handlers = createHandlers(runtime, {}, {}, null, null, navigation);
+  const handlers = createHandlers(runtime, new EventHub(), {}, null, null, navigation);
   await assert.rejects(handlers['project.edit']({ projectId: 'legacy', name: 'New' }), { code: 'unknown-project' });
   await assert.rejects(handlers['project.edit']({ projectId: 'native', roots: ['relative'] }), /绝对路径/);
   const project = await handlers['project.edit']({ projectId: 'native', name: ' New ', roots: ['/repo', '/other directory'] });
@@ -175,7 +176,7 @@ test('project archive walks native pages before mutation, skips active subtrees 
     return {};
   } };
   const localActivity = { inspect: async thread => thread.id === 'external' ? { turnId: 'turn' } : null };
-  const handlers = createHandlers(runtime, { threadState: () => ({}) }, {}, null, null, navigation, null, localActivity);
+  const handlers = createHandlers(runtime, new EventHub(), {}, null, null, navigation, null, localActivity);
   const result = await handlers['project.archiveChats']({ projectId });
   assert.deepEqual(result, { projectId, archived: 1, skippedRunning: 3, failed: [
     { threadId: 'failed', code: 'unavailable', message: 'try again' },
@@ -257,7 +258,7 @@ test('the first recent page also returns older section chats in native order and
     return { data: [stale, second], nextCursor: 'recent-next' };
   } };
   const nav = createNavigation(runtime, { globalStateFile: file });
-  const handlers = createHandlers(runtime, { threadState: () => ({}) }, { get: () => ({}) }, null, dir, nav);
+  const handlers = createHandlers(runtime, new EventHub(), { get: () => ({}) }, null, dir, nav);
   const page = await handlers.list({ limit: 2 });
   assert.equal(page.nextCursor, 'recent-next');
   assert.equal(page.rawCount, 2);
@@ -304,7 +305,7 @@ test('the first page resolves older desktop project members without advancing th
       readStates: { older: { revision: 'older-read-state' } } };
   } };
   const nav = createNavigation(runtime, { globalStateFile: file });
-  const handlers = createHandlers(runtime, { threadState: () => ({}) }, { get: () => ({}) }, null, dir, nav);
+  const handlers = createHandlers(runtime, new EventHub(), { get: () => ({}) }, null, dir, nav);
   const page = await handlers.list({ limit: 1 });
   assert.equal(page.nextCursor, 'recent-next');
   assert.equal(page.rawCount, 1);

@@ -10,6 +10,8 @@ import { acp, claude } from './protocols.js';
 
 import { checkOption, claudeControls } from './controls.js';
 import { readImages } from './attachments.js';
+import { createAgentAccounts } from './accounts.js';
+import { LOCAL_CODEX_ACCOUNT } from '../../shared/codex-accounts.js';
 
 const builtins = [
   { id: 'claude', name: 'Claude Code', command: 'claude', args: [] },
@@ -42,6 +44,7 @@ export function createSessions(registry, dir, config = {}, projects) {
       .all()
       .map((row) => [row.id, JSON.parse(row.data)]),
   );
+  const accounts = createAgentAccounts(db, dir);
   const claudeCommands = new Map();
   const live = new Map(),
     listeners = new Set();
@@ -183,6 +186,7 @@ export function createSessions(registry, dir, config = {}, projects) {
   }
   async function attach(s, spec) {
     if (s.archived || closed) throw badRequest('已归档或已关闭');
+    const runtimeSpec = accounts.sessionSpec(spec, s.accountId);
     const previous = live.get(s.id);
     if (previous?.ready) return previous;
     if (s.nativeId && s.resumable === false) throw badRequest('此 ACP 无法恢复原会话，请使用接力新建聊天');
@@ -274,7 +278,7 @@ export function createSessions(registry, dir, config = {}, projects) {
       },
     };
     try {
-      conn.proc = (s.agentId === 'claude' ? claude : acp)(historySpec(spec, s), s, events);
+      conn.proc = (s.agentId === 'claude' ? claude : acp)(historySpec(runtimeSpec, s), s, events);
       const info = await conn.proc.open();
       if (!valid()) throw new Error('连接已关闭');
       Object.assign(s, info);
@@ -292,25 +296,40 @@ export function createSessions(registry, dir, config = {}, projects) {
     const receipt = (s, request) =>
       read(db.prepare('SELECT data FROM runs WHERE session=? AND request=?').get(s.id, request));
     const candidates = new Map();
-    const existing = (nativeId) =>
-      [...sessions.values()].find((s) => s.agentId === agentId && s.nativeId === nativeId);
+    const belongsTo = (session, accountId) => session.agentId === agentId && (session.accountId ?? LOCAL_CODEX_ACCOUNT) === accountId;
+    const existing = (nativeId, accountId) =>
+      [...sessions.values()].find(s => belongsTo(s, accountId) && s.nativeId === nativeId);
     const service = {
       directories: (cursor) => directories(spec, cursor),
-      async discover({ cwd, cursor, allDirectories }) {
+      accountRows: () => accounts.list(spec),
+      accountCreate: payload => accounts.create(spec, payload),
+      accountCommands: payload => accounts.commands(spec, payload),
+      accountColor: payload => accounts.color(spec, payload),
+      accountEnable: payload => accounts.enable(spec, payload),
+      accountSpec: accountId => accounts.sessionSpec(spec, accountId),
+      accountLogout: payload => accounts.logout(spec, payload, () => {
+        const owned = [...sessions.values()].filter(session => belongsTo(session, payload.accountId) && live.has(session.id));
+        if (owned.some(session => {
+          const conn = live.get(session.id);
+          return conn.run || conn.configuring || !conn.ready;
+        })) throw badRequest('此账号仍有任务在处理，请结束后再退出', 'agent-account-busy');
+        for (const session of owned) release(session);
+      }),
+      async discover({ cwd, cursor, allDirectories, accountId = LOCAL_CODEX_ACCOUNT }) {
         if (allDirectories === true) cwd = null;
         else {
           if (!cwd || !isAbsolute(cwd) || !statSync(cwd).isDirectory()) throw badRequest('目录不存在');
           cwd = realpathSync(cwd);
         }
-        const page = await discover(spec, cwd, cursor);
+        const page = await discover(accounts.sessionSpec(spec, accountId), cwd, cursor);
         const rows = page.rows.map((item) => {
           const key = randomUUID();
-          candidates.set(key, { item, cwd: item.cwd, expires: Date.now() + 600000 });
+          candidates.set(key, { item, cwd: item.cwd, accountId, expires: Date.now() + 600000 });
           if (candidates.size > 2000) candidates.delete(candidates.keys().next().value);
           const missing = directoryMissing(item.cwd);
           return {
             key, cwd: item.cwd, missing, desktop: item.desktop, title: item.title,
-            updatedAt: item.updatedAt, known: Boolean(existing(item.nativeId)),
+            updatedAt: item.updatedAt, known: Boolean(existing(item.nativeId, accountId)),
           };
         });
         return { rows, cursor: page.cursor, warning: page.warning };
@@ -318,13 +337,15 @@ export function createSessions(registry, dir, config = {}, projects) {
       async import({ key }) {
         const candidate = candidates.get(key);
         if (!candidate || candidate.expires < Date.now()) throw badRequest('请重新查找历史');
-        const { item, cwd } = candidate;
-        const known = existing(item.nativeId);
+        const { item, cwd, accountId } = candidate;
+        const runtimeSpec = accounts.sessionSpec(spec, accountId);
+        const known = existing(item.nativeId, accountId);
         if (known) return { threadId: known.id };
         const missing = directoryMissing(cwd);
-        const turns = await importTurns(spec, cwd, { ...item, missing });
+        const turns = await importTurns(runtimeSpec, cwd, { ...item, missing });
         if (!turns.length) throw badRequest('未收到可回放的历史消息，未创建空会话');
-        const raced = existing(item.nativeId);
+        accounts.sessionSpec(spec, accountId);
+        const raced = existing(item.nativeId, accountId);
         if (raced) return { threadId: raced.id };
         if (closed) throw badRequest('连接已关闭');
         const id = 'mek:' + agentId + ':' + randomUUID();
@@ -334,6 +355,7 @@ export function createSessions(registry, dir, config = {}, projects) {
           cwd,
           projectId: null,
           nativeId: item.nativeId,
+          ...(accountId !== LOCAL_CODEX_ACCOUNT && { accountId }),
           title: item.title,
           started: true,
           status: 'idle',
@@ -349,7 +371,7 @@ export function createSessions(registry, dir, config = {}, projects) {
         );
         return { threadId: id };
       },
-      async create({ cwd, projectId, source }) {
+      async create({ cwd, projectId, source, accountId = LOCAL_CODEX_ACCOUNT }) {
         if (projectId && (typeof projectId !== 'string' || projectId.length > 4096)) throw badRequest('无效项目');
         if (projectId && projects) projects.get(projectId);
         if (source) {
@@ -368,6 +390,7 @@ export function createSessions(registry, dir, config = {}, projects) {
           id,
           agentId,
           cwd: realpathSync(cwd),
+          ...(accountId !== LOCAL_CODEX_ACCOUNT && { accountId }),
           projectId: null,
           source,
           title: '新聊天',
@@ -558,7 +581,7 @@ export function createSessions(registry, dir, config = {}, projects) {
       id: agentId,
       name: spec.name,
       service,
-      capabilities: { interrupt: true, history: true, approvals: true, models: true },
+      capabilities: { interrupt: true, history: true, approvals: true, models: true, multipleAccounts: accounts.supports(spec) },
       health: () =>
         installed(spec.command)
           ? { available: true, detail: '已检测到命令' }
@@ -587,7 +610,7 @@ export function createSessions(registry, dir, config = {}, projects) {
   for (const spec of config.acpAgents ?? []) {
     if (!spec?.id || !spec.command || (spec.args && !Array.isArray(spec.args)))
       throw badRequest('ACP 配置需要 id、command 和可选的 args 数组');
-    registry.register(adapter({ name: spec.id, args: [], ...spec }));
+    registry.register(adapter({ name: spec.id, args: [], ...spec, customACP: true }));
   }
   return {
     list: () => [...sessions.values()].map(summary),

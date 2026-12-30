@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync, writeFileSync, mkdirSync, symlinkSync } from 'node:fs';
+import { mkdtempSync, rmSync, writeFileSync, mkdirSync, symlinkSync, existsSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
@@ -16,8 +16,8 @@ test('a late subscriber replays current metadata for new and updated sessions wi
   const events = {
     version: 1,
     register(topic, handler) {
-      assert.equal(topic, 'agents.sessions');
-      open = handler;
+      if (topic === 'agents.sessions') open = handler;
+      return () => {};
     },
   };
   installAgentWeb({ inject: (_, run) => run({ get: () => events, effect: (fn) => fn() }) }, {}, {}, state);
@@ -193,6 +193,66 @@ import(${JSON.stringify(fixture)});
   } finally {
     state.close();
   }
+});
+
+test('Grok accounts keep credentials, sessions and colors isolated across restart and logout', async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'mek-agent-accounts-'));
+  const command = join(dir, 'grok');
+  const fixture = new URL('./acp-fixture.mjs', import.meta.url).href;
+  const observed = join(dir, 'observed');
+  writeFileSync(command, `#!${process.execPath}
+const {appendFileSync, unlinkSync} = require('node:fs');
+const {join} = require('node:path');
+if (process.env.XAI_API_KEY) process.exit(2);
+if (process.argv[2] === 'logout') { unlinkSync(join(process.env.GROK_HOME, 'auth.json')); process.exit(0); }
+appendFileSync(${JSON.stringify(observed)}, process.env.GROK_HOME + String.fromCharCode(10));
+import(${JSON.stringify(fixture)});
+`, { mode: 0o700 });
+  const config = { agents: { grok: { command, env: { XAI_API_KEY: 'default-fixture-key' } } } };
+  function boot() {
+    const registry = createRegistry();
+    const state = createSessions(registry, dir, config);
+    const rpc = {};
+    installAgentWeb({}, rpc, registry, state);
+    return { state, rpc };
+  }
+  let host = boot();
+  t.after(() => { host.state.close(); rmSync(dir, { recursive: true, force: true }); });
+  const request = (method, args = {}) => host.rpc[method]({ agentId: 'grok', ...args });
+  assert.equal(host.rpc['agents.accounts']().grok[0].protected, true);
+  await assert.rejects(request('agents.accounts.logout', { accountId: 'local' }), { code: 'protected-default-account' });
+  await assert.rejects(host.rpc['agents.accounts.create']({ agentId: 'agy', label: 'Work' }), { code: 'agent-account-unsupported' });
+  const { id: first } = await request('agents.accounts.create', { label: 'Work' });
+  const { id: second } = await request('agents.accounts.create', { label: 'Personal' });
+  await assert.rejects(request('agents.accounts.enable', { accountId: first }), { code: 'agent-account-signed-out' });
+  const auth = id => join(dir, 'agent-accounts', 'grok', id, '.grok', 'auth.json');
+  for (const id of [first, second]) {
+    const source = await request('agents.accounts.commands', { accountId: id });
+    assert.ok(source.login.includes(id + '/.grok'));
+    assert.doesNotMatch(source.login, /XAI_API_KEY|default-fixture-key/);
+    mkdirSync(join(auth(id), '..'));
+    writeFileSync(auth(id), '{}', { mode: 0o600 });
+    await request('agents.accounts.enable', { accountId: id });
+  }
+  await request('agents.accounts.color', { accountId: first, color: 'rose' });
+  const a = await request('agents.create', { cwd: dir, accountId: first });
+  const b = await request('agents.create', { cwd: dir, accountId: second });
+  assert.equal(host.state.read({ ...a, agentId: 'grok' }).accountId, first);
+  assert.equal(host.state.read({ ...b, agentId: 'grok' }).accountId, second);
+  assert.match(readFileSync(observed, 'utf8'), new RegExp(first));
+  assert.match(readFileSync(observed, 'utf8'), new RegExp(second));
+  host.state.close();
+  host = boot();
+
+  await request('agents.attach', { threadId: a.threadId, accountId: second });
+  assert.equal(host.rpc['agents.accounts']().grok.find(row => row.id === first).color, 'rose');
+  assert.ok(readFileSync(observed, 'utf8').trim().endsWith(first + '/.grok'));
+  await request('agents.accounts.logout', { accountId: first });
+  assert.equal(existsSync(auth(first)), false);
+  assert.equal(existsSync(auth(second)), true);
+  assert.equal(host.state.read({ ...a, agentId: 'grok' }).accountId, first);
+  await assert.rejects(request('agents.attach', { threadId: a.threadId }), { code: 'agent-account-signed-out' });
+  await request('agents.attach', { threadId: b.threadId });
 });
 
 test('ACP controls follow provider updates and image uploads stay inside MEK', async (t) => {

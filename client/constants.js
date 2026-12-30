@@ -1,6 +1,6 @@
 export const REFRESH_MS = 5000;
 export const PAGE_SIZE = 100;
-export { THREAD_PAGE_SIZE as TURNS_PAGE_SIZE } from '../shared/thread-events.js';
+export { THREAD_INITIAL_PAGE_SIZE, THREAD_PAGE_SIZE as TURNS_PAGE_SIZE } from '../shared/thread-events.js';
 export const EVENT_TIMEOUT_MS = 15000;
 
 export const STATUS = {

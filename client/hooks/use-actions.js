@@ -51,11 +51,11 @@ export function useActions({ client, pushNotice, setBusy, setPresence, setOccupi
     [client, pushNotice, refreshPresence],
   );
 
-  const createThread = useCallback(async (cwdValue, projectId, onCreated) => {
+  const createThread = useCallback(async (cwdValue, projectId, onCreated, accountId) => {
     if (!cwdValue?.trim()) return;
     setBusy(true);
     try {
-      const result = await client.start({ cwd: cwdValue.trim(), ...(projectId ? { projectId } : {}) });
+      const result = await client.start({ cwd: cwdValue.trim(), ...(projectId ? { projectId } : {}), ...(accountId ? { accountId } : {}) });
       const threadId = result.thread?.id;
       pushNotice(`已创建会话 ${String(threadId ?? '').slice(0, 8)}…`);
       if (threadId) {
@@ -68,6 +68,7 @@ export function useActions({ client, pushNotice, setBusy, setPresence, setOccupi
       return threadId;
     } catch (cause) {
       pushNotice(`新建失败：${cause?.message || cause}`);
+      if (accountId) throw cause;
     } finally {
       setBusy(false);
     }
@@ -200,7 +201,7 @@ export function useActions({ client, pushNotice, setBusy, setPresence, setOccupi
       try {
         await client.queueAdd({ threadId, text: value, images: attachments.map(file => file.path) });
         const listed = await client.queueList({ threadId }).catch(() => null);
-        if (listed?.data) setThreadRuntime(threadId, { queueCount: listed.data.length });
+        if (listed?.data) setThreadRuntime(threadId, { queue: listed.data });
         pushNotice('已加入队列');
         return true;
       } catch (cause) {
@@ -214,16 +215,38 @@ export function useActions({ client, pushNotice, setBusy, setPresence, setOccupi
   );
 
   const queueList = useCallback(
-    async (threadId) => {
+    async (threadId, options = {}) => {
       try {
         const listed = await client.queueList({ threadId });
-        setThreadRuntime(threadId, { queueCount: (listed.data ?? []).length });
-        pushNotice(`队列中有 ${(listed.data ?? []).length} 条待发消息`);
+        const queue = listed.data ?? [];
+        setThreadRuntime(threadId, { queue });
+        if (!options.silent) pushNotice(`队列已更新，共 ${queue.length} 条待发消息`);
+        return queue;
       } catch (cause) {
         pushNotice(`读取队列失败：${cause?.message || cause}`);
+        return null;
       }
     },
     [client, pushNotice, setThreadRuntime],
+  );
+
+  const queueRemove = useCallback(
+    async (threadId, queuedSubmissionId) => {
+      if (!queuedSubmissionId) return false;
+      setBusy(true);
+      try {
+        await client.queueDelete({ threadId, queuedSubmissionId });
+        const listed = await client.queueList({ threadId });
+        setThreadRuntime(threadId, { queue: listed.data ?? [] });
+        return true;
+      } catch (cause) {
+        pushNotice(`删除排队消息失败：${cause?.message || cause}`);
+        return false;
+      } finally {
+        setBusy(false);
+      }
+    },
+    [client, pushNotice, setBusy, setThreadRuntime],
   );
 
   const reconcile = useCallback(
@@ -303,5 +326,5 @@ export function useActions({ client, pushNotice, setBusy, setPresence, setOccupi
     }
   }, [client, pushNotice]);
 
-  return { resume, release, createThread, renameThread, archiveThread, pinThread, deleteThread, sendMessage, steer, interrupt, queueAdd, queueList, reconcile, applySettings, decide, releaseRuntime };
+  return { resume, release, createThread, renameThread, archiveThread, pinThread, deleteThread, sendMessage, steer, interrupt, queueAdd, queueList, queueRemove, reconcile, applySettings, decide, releaseRuntime };
 }

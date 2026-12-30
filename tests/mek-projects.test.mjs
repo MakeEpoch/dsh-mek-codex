@@ -230,7 +230,7 @@ test('provider quota windows distinguish zero remaining from missing data; CLI f
           {
             name: 'Gemini',
             buckets: [
-              { name: '5h', remaining_fraction: 0, reset_time: '2026-12-01T00:00:00Z' },
+              { id: 'gemini-5h', name: '5h', remaining_fraction: 0, reset_time: '2026-12-01T00:00:00Z' },
               { disabled: true, remaining_fraction: 1 },
               {},
             ],
@@ -240,7 +240,7 @@ test('provider quota windows distinguish zero remaining from missing data; CLI f
     },
   };
   assert.deepEqual(quotaRows('agy', data), [
-    { name: 'Gemini · 5h', remaining: 0, reset: Date.parse('2026-12-01T00:00:00Z') },
+    { name: 'Gemini · 5h', remaining: 0, reset: Date.parse('2026-12-01T00:00:00Z'), bucketId: 'gemini-5h' },
   ]);
   assert.equal(quotaRows('codex', { buckets: [{ primary: { usedPercent: 30 } }] })[0].remaining, 70);
   assert.equal(quotaRows('claude', { five_hour: { utilization: 12 } })[0].remaining, 88);

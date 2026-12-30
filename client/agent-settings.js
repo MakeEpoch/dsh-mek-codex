@@ -2,6 +2,8 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Dialog } from './components/dialog.js';
 import { Icon } from './components/icon.js';
 import { agentEnabled, preferredAgent, rememberAgent, setAgentEnabled } from './hooks/use-agents.js';
+import { CodexAccounts } from './codex-accounts.js';
+import { AgentAccounts } from './agent-accounts.js';
 const h = React.createElement;
 
 const MONOGRAMS = {
@@ -76,12 +78,12 @@ function PreferenceRow({ id, title, description, initial }) {
   );
 }
 
-export function AgentSettings({ client, agents, close, workspace, initial = 'agents' }) {
+export function AgentSettings({ client, agents, close, workspace, codexAccounts, openAccountAgent, initial = 'agents' }) {
   const { catalog, detect } = agents;
   const [tab, setTab] = useState(initial);
   const [pending, setPending] = useState({});
   const [toggling, setToggling] = useState({});
-  const [expanded, setExpanded] = useState({});
+  const [expanded, setExpanded] = useState(() => openAccountAgent ? { [openAccountAgent]: true } : {});
   const [detecting, setDetecting] = useState(false);
   const [confirm, setConfirm] = useState(null);
   const [error, setError] = useState('');
@@ -287,8 +289,10 @@ export function AgentSettings({ client, agents, close, workspace, initial = 'age
                   const isDefault = a.available && enabled && a.id === current;
                   const canSetDefault = a.available && enabled && a.id !== current;
                   const status = agentStatus(a);
-                  const hasDetails = Boolean(a.path || a.login);
+                  const isCodex = a.id === 'codex';
+                  const hasDetails = isCodex ? Boolean(codexAccounts) : Boolean(a.path || a.login || agents.accounts?.[a.id] || a.capabilities?.multipleAccounts);
                   const isOpen = Boolean(expanded[a.id]);
+                  const detailsLabel = isCodex ? 'Codex 账号' : a.name + ' 路径与登录';
                   const showSwitch = !a.installable && !a.job?.running && (a.available || a.path || enabled);
                   const cardState = a.job?.running
                     ? 'installing'
@@ -393,8 +397,8 @@ export function AgentSettings({ client, agents, close, workspace, initial = 'age
                               className: 'cp-icon-btn cp-as-expand-btn',
                               'aria-expanded': isOpen,
                               'aria-controls': detailId,
-                              'aria-label': (isOpen ? '收起 ' : '展开 ') + a.name + ' 路径与登录',
-                              title: isOpen ? '收起详情' : '查看路径与登录命令',
+                              'aria-label': (isOpen ? '收起 ' : '展开 ') + detailsLabel,
+                              title: isOpen ? '收起详情' : `查看${detailsLabel}`,
                               onClick: () => toggleExpanded(a.id),
                             },
                             h(Icon, {
@@ -431,7 +435,11 @@ export function AgentSettings({ client, agents, close, workspace, initial = 'age
                       h(
                         'div',
                         { id: detailId, className: 'cp-as-drawer' },
-                        a.path &&
+                        isCodex && h(CodexAccounts, { client, ...codexAccounts }),
+                        !isCodex && agents.accounts && h(AgentAccounts, {
+                          key: a.id, client, agent: a, accounts: agents.accounts[a.id], refresh: agents.refreshAccounts,
+                        }),
+                        !isCodex && a.path &&
                           h(
                             'div',
                             { className: 'cp-as-detail-block' },
@@ -451,7 +459,7 @@ export function AgentSettings({ client, agents, close, workspace, initial = 'age
                               ),
                             ),
                           ),
-                        a.login &&
+                        !isCodex && a.login &&
                           h(
                             'div',
                             { className: 'cp-as-detail-block' },

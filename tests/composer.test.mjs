@@ -136,18 +136,21 @@ test('approval and model menus reflect committed settings and support Escape, ou
   await act(async () => document.body.dispatchEvent(new window.Event('pointerdown', { bubbles: true })));
   assert.equal(document.querySelector('[role="menu"]'), null);
 });
-test('failed settings keep the old selection and attachment/queue actions remain available', async t => {
+test('failed settings keep the old selection and keyboard queue actions remain available', async t => {
   const root = await dom(t); const calls = [];
-  await act(async () => root.render(h(Composer, { ...props, onApplySettings: async () => false, onQueue: () => calls.push('queue'), onQueueList: () => calls.push('list') })));
+  await act(async () => root.render(h(Composer, { ...props, onApplySettings: async () => false, onSend: () => calls.push('send'), onQueue: () => calls.push('queue'), queue: [{ id: 'queued-1', input: [{ type: 'text', text: '待处理消息' }] }], onQueueRemove: id => calls.push(`remove:${id}`) })));
   await click('审批方式');
   await act(async () => document.querySelector('[aria-checked="false"]').click());
   assert.ok(document.querySelector('[role="menu"]'));
   assert.equal(document.querySelector('[aria-label="审批方式"]').textContent, '请求批准');
   await click('添加内容');
   assert.match(document.querySelector('[role="menu"]').textContent, /添加图片/);
-  await click('排队发送');
-  await click('添加内容'); await click('查看队列');
-  assert.deepEqual(calls, ['queue', 'list']);
+  await act(async () => document.body.dispatchEvent(new window.Event('pointerdown', { bubbles: true })));
+  const input = document.querySelector('textarea');
+  await act(async () => input.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Enter', ctrlKey: true, bubbles: true, cancelable: true })));
+  await act(async () => input.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true })));
+  await click('删除');
+  assert.deepEqual(calls, ['queue', 'send', 'remove:queued-1']);
   await click('语音输入');
   assert.match(document.querySelector('[role="alert"]').textContent, /DSH.*语音输入插件/);
 });

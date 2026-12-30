@@ -191,13 +191,13 @@ function parseCli(stdout) {
     },
   ];
 }
-async function readCli({ dir, env, home, command }) {
+async function readCli({ dir, env, home, command, isolatedEnv }) {
   const bin = findAgent(dir, 'grok', command);
   if (!bin) throw new Error('cli');
   try {
     const { stdout } = await run(bin, ['usage', '--json'], {
       cwd: home,
-      env: { ...process.env, ...env },
+      env: isolatedEnv ? env : { ...process.env, ...env },
       timeout: 15000,
       maxBuffer: 1024 * 1024,
     });
@@ -211,7 +211,7 @@ async function readCli({ dir, env, home, command }) {
     throw new Error('unavailable');
   }
 }
-export async function readGrokUsage({ dir, env = {}, home, command } = {}) {
+export async function readGrokUsage({ dir, env = {}, home, command, isolatedEnv } = {}) {
   let parsed;
   try {
     parsed = JSON.parse(await readFile(join(grokHome(env, home), 'auth.json'), 'utf8'));
@@ -220,7 +220,7 @@ export async function readGrokUsage({ dir, env = {}, home, command } = {}) {
   }
   const picked = selectSession(parsed);
   if (!picked) throw new Error('login');
-  if (picked.cursor) return { windows: await readCli({ dir, env, home, command }) };
+  if (picked.cursor) return { windows: await readCli({ dir, env, home, command, isolatedEnv }) };
   const credits = await billing(CREDITS_URL, picked.session);
   const mapped = mapGrokBilling(credits);
   if (!mapped.fallback) return { windows: mapped.windows };

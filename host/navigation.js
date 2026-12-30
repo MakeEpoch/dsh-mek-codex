@@ -116,7 +116,7 @@ export function classifyThread(thread, snapshot, desktop, nativeSectionsAvailabl
 }
 
 export function createNavigation(runtime, config = {}, projectSidebar, mek) {
-  const codexHome = process.env.CODEX_HOME || join(homedir(), '.codex');
+  const codexHome = config.codexHome || process.env.CODEX_HOME || join(homedir(), '.codex');
   let cached; let expires = 0; let loading;
   async function load() {
     const warnings = [];

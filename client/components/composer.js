@@ -4,11 +4,24 @@ import { ApprovalMenu, ComposerMenu, ModelMenu } from './composer-menu.js';
 import { useVoiceInput } from '../hooks/use-voice-input.js';
 import { ImageAttachment } from './image-attachment.js';
 const h = React.createElement;
-export function Composer({ client, threadId, draft, setDraft, attachments, setAttachments, busy, running, blocked, settingsDisabled, mode, serviceTier, modelLabel, modelId, models, effort, reviewer, reviewerOverride, approvalBlocked, queueCount, onSend, onSteer, onQueue, onQueueList, onInterrupt, onFiles, onApplySettings }) {
+function queueId(item) {
+  return item?.id ?? item?.queuedSubmissionId ?? item?.requestId ?? item?.clientUserMessageId;
+}
+function queueText(item) {
+  const text = item?.text ?? item?.input?.find(part => part?.type === 'text')?.text;
+  const images = item?.images?.length ?? item?.input?.filter(part => part?.type === 'localImage').length ?? 0;
+  return `${text || (images ? '图片' : '待发送消息')}${images ? ` · ${images} 张图片` : ''}`;
+}
+export function Composer({ client, threadId, draft, setDraft, attachments, setAttachments, busy, running, blocked, settingsDisabled, mode, serviceTier, modelLabel, modelId, models, effort, reviewer, reviewerOverride, approvalBlocked, queue = [], onSend, onSteer, onQueue, onQueueRemove, onInterrupt, onFiles, onApplySettings }) {
   const file = useRef(null);
   const hasContent = Boolean(draft.trim() || attachments.length);
   const voice = useVoiceInput({ client, threadId, onText: text => setDraft(previous => previous ? `${previous}${/\s$/.test(previous) ? '' : '\n'}${text}` : text) });
   return h('div', { className: 'cp-composer-shell' },
+    queue.length > 0 && h('div', { className: 'cp-composer-queue', 'aria-label': '排队消息' },
+      h('div', { className: 'cp-composer-queue-heading' }, '排队消息 · ' + queue.length),
+      queue.map(item => h('div', { className: 'cp-composer-queue-row', key: queueId(item) },
+        h('span', null, queueText(item)),
+        h('button', { className: 'cp-link', disabled: busy, onClick: () => onQueueRemove?.(queueId(item)) }, '删除')))),
     h('div', { className: 'cp-composer', onDragOver: event => {
       if (event.dataTransfer.types.includes('Files')) event.preventDefault();
     }, onDrop: event => {
@@ -24,7 +37,7 @@ export function Composer({ client, threadId, draft, setDraft, attachments, setAt
       attachments.length ? h('div', { className: 'cp-attachments cp-draft-attachments' }, attachments.map(image => h(ImageAttachment, { key: image.path, ...image,
         onRemove: () => setAttachments(previous => previous.filter(item => item.path !== image.path)) }))) : null,
       h('textarea', {
-        value: draft, 'aria-label': '消息', placeholder: running ? '补充当前任务，或排队发送下一条…' : '描述任务，或粘贴图片…',
+        value: draft, 'aria-label': '消息', placeholder: running ? '补充当前任务，Ctrl+Enter 排队下一条…' : '描述任务，Ctrl+Enter 排队…',
         onChange: event => setDraft(event.target.value),
         onPaste: event => {
           const images = [...(event.clipboardData?.files ?? [])].filter(item => item.type.startsWith('image/'));
@@ -36,7 +49,8 @@ export function Composer({ client, threadId, draft, setDraft, attachments, setAt
           if (event.key !== 'Enter' || event.shiftKey || isComposing || keyCode === 229) return;
           event.preventDefault();
           if (busy || voice.active || !hasContent) return;
-          if (running) void onSteer(); else if (!blocked) void onSend();
+          if (event.ctrlKey || event.metaKey) void onQueue?.();
+          else if (running) void onSteer(); else if (!blocked) void onSend();
         },
       }),
       h('div', { className: 'cp-composer-row' },
@@ -46,8 +60,7 @@ export function Composer({ client, threadId, draft, setDraft, attachments, setAt
           h('button', { role: 'menuitem', disabled: busy || settingsDisabled || running, onClick: async () => {
             if (await onApplySettings?.({ mode: mode === 'plan' ? 'default' : 'plan' }) !== false) close();
           } }, h(Icon, { name: 'sections', size: 16 }), mode === 'plan' ? '退出计划模式' : '计划模式'),
-          h('button', { role: 'menuitem', disabled: busy || !hasContent || voice.active, onClick: () => { close(); void onQueue?.(); } }, h(Icon, { name: 'down', size: 16 }), '排队发送'),
-          h('button', { role: 'menuitem', onClick: () => { close(); void onQueueList?.(); } }, `查看队列${queueCount ? ` · ${queueCount}` : ''}`))),
+          h('span', { className: 'cp-composer-menu-note' }, 'Ctrl+Enter 排队发送'))),
         h(ApprovalMenu, { reviewer, reviewerOverride, running, disabled: busy || settingsDisabled || approvalBlocked, onChange: value => onApplySettings?.({ approvalsReviewer: value }) }),
         h('span', { className: 'cp-spacer' }),
         mode === 'plan' && h('button', {className:'cp-link',disabled:busy || settingsDisabled || running, title:'退出计划模式',onClick:()=>onApplySettings?.({mode:'default'})},'计划 ×'),
@@ -56,7 +69,5 @@ export function Composer({ client, threadId, draft, setDraft, attachments, setAt
         running && hasContent ? h('button', { className: 'cp-icon-btn', onClick: onSteer, disabled: busy || voice.active, 'aria-label': '发送补充', title: '发送补充' }, h(Icon, { name: 'arrow', size: 19 })) : null,
         running ? h('button', { className: 'cp-send', onClick: onInterrupt, disabled: busy, 'aria-label': '中断', title: '中断当前执行' }, h(Icon, { name: 'stop', size: 17 }))
           : h('button', { className: 'cp-send', onClick: onSend, disabled: busy || voice.active || blocked || !hasContent, 'aria-label': '发送', title: '发送' }, h(Icon, { name: 'arrow', size: 20 })))),
-    (running || queueCount > 0) && h('div', { className: 'cp-composer-hint' },
-      running && h('button', { className:'cp-link', disabled: busy || !hasContent || voice.active, onClick:onQueue }, '排队发送'),
-      h('button', { className:'cp-link', onClick:onQueueList }, '查看队列', queueCount ? ' · ' + queueCount : '')));
+  );
 }

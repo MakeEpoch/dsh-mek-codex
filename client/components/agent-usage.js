@@ -3,17 +3,27 @@ import { RateLimits } from './rate-limits.js';
 import { DisclosurePopover } from './popover.js';
 import { Icon } from './icon.js';
 import { agentEnabled } from '../hooks/use-agents.js';
+import { RESOURCE_INTERVAL_MS, RESOURCES_SNAPSHOT, RESOURCES_TOPIC } from '../../shared/resources.js';
+import { LOCAL_CODEX_ACCOUNT } from '../../shared/codex-accounts.js';
+import { QUOTA_CACHE_MS } from '../../shared/rate-limits.js';
+import { quotaMemory } from '../quota-memory.js';
 const h = React.createElement;
 
-function displayRows(agent, rows) {
-  if (agent.id !== 'agy') return rows || [];
-  const fiveHour = (rows || []).filter((row) => /5\s*(?:小时|h|hour)/i.test(row.name || ''));
-  return fiveHour.length ? fiveHour : rows || [];
-}
+const compactQuotaPairs = new Map([
+  ['agy', { field: 'bucketId', windows: ['gemini-5h', 'gemini-weekly'] }],
+  ['claude', { field: 'name', windows: ['5 小时', '周额度'] }],
+  ['opencode', { field: 'name', windows: ['Go · 滚动额度', 'Go · 周额度'] }],
+]);
 
-function compactPercent(rows) {
-  const value = rows?.find((row) => Number.isFinite(row.remaining))?.remaining;
-  return Number.isFinite(value) ? `${value}%` : '–';
+function compactWindows(agentId, rows) {
+  const available = rows.filter(row => Number.isFinite(row.remaining));
+  const pair = compactQuotaPairs.get(agentId);
+  if (pair) {
+    const matches = pair.windows.map(window => available.find(row => row[pair.field] === window)).filter(Boolean);
+    if (matches.length) return matches;
+  }
+  const weekly = available.find(row => /周|\bweekly\b|\b7\s*(?:天|d(?:ays?)?\b)/i.test(row.name));
+  return [weekly ?? available[0]].filter(Boolean);
 }
 
 function formatMemory(bytes) {
@@ -26,29 +36,47 @@ function formatCpu(value) {
   return Number.isFinite(value) ? `${Math.round(value)}%` : '–';
 }
 
-function ResourceUsage({ client, connected }) {
+function ResourceUsage({ client, sharedEvents }) {
   const [resource, setResource] = useState(null);
   useEffect(() => {
-    if (!connected || typeof client?.call !== 'function') {
-      setResource(null);
-      return undefined;
-    }
-    const controller = new AbortController();
-    let timer;
-    const load = () => {
-      void client.call('system.resources', {}, controller.signal)
-        .then((value) => {
+    let stop;
+    const start = () => {
+      if (sharedEvents) return sharedEvents.subscribe(RESOURCES_TOPIC, (event, data) => {
+        if (event === RESOURCES_SNAPSHOT) setResource(data);
+        else if (event === 'lost') setResource(null);
+      });
+      const controller = new AbortController();
+      let pending = false;
+      const load = async () => {
+        if (pending) return;
+        pending = true;
+        try {
+          const value = await client.call('system.resources', {}, controller.signal);
           if (!controller.signal.aborted) setResource(value);
-        })
-        .catch(() => {});
+        } catch {
+          /* A later sample can recover a failed legacy request. */
+        } finally { pending = false; }
+      };
+      void load();
+      const timer = setInterval(load, RESOURCE_INTERVAL_MS);
+      return () => {
+        controller.abort();
+        clearInterval(timer);
+      };
     };
-    load();
-    timer = setInterval(load, 5000);
+    const visibility = () => {
+      if (document.hidden) {
+        stop?.();
+        stop = undefined;
+      } else stop ??= start();
+    };
+    document.addEventListener('visibilitychange', visibility);
+    visibility();
     return () => {
-      controller.abort();
-      clearInterval(timer);
+      document.removeEventListener('visibilitychange', visibility);
+      stop?.();
     };
-  }, [client, connected]);
+  }, [client, sharedEvents]);
   const dsh = resource?.dsh;
   const agent = resource?.agent;
   return h(
@@ -63,49 +91,64 @@ function ResourceUsage({ client, connected }) {
   );
 }
 
-function AgentUsage({ agent, client, revision }) {
-  const [data, setData] = useState(null);
+function AgentUsage({ agent, client, account }) {
+  const accountId = account?.id ?? LOCAL_CODEX_ACCOUNT;
+  const label = accountId === LOCAL_CODEX_ACCOUNT ? agent.name : agent.name + ' · ' + account.label;
+  const memory = quotaMemory(client);
+  const key = `${agent.id}:${accountId}`;
+  const [entry, setEntry] = useState(() => memory.get(key));
+  const data = (entry?.key === key ? entry : memory.get(key))?.value;
   useEffect(() => {
+    const saved = memory.get(key);
+    if (saved?.until > Date.now()) {
+      setEntry(saved);
+      return;
+    }
     const controller = new AbortController();
     client
-      .call('agents.usage', { agentId: agent.id }, controller.signal)
+      .call('agents.usage', { agentId: agent.id, ...(accountId !== LOCAL_CODEX_ACCOUNT && { accountId }) }, controller.signal)
       .then((value) => {
-        if (!controller.signal.aborted) setData(value);
+        if (controller.signal.aborted) return;
+        const next = { key, value, until: Date.now() + (value.rows?.length ? QUOTA_CACHE_MS : 15_000) };
+        memory.set(key, next);
+        setEntry(next);
       })
       .catch((err) => {
-        if (!controller.signal.aborted) setData({ note: err.message });
+        if (!controller.signal.aborted && !saved) setEntry({ key, value: { note: err.message } });
       });
     return () => controller.abort();
-  }, [client, agent.id, revision]);
-  const rows = displayRows(agent, data?.rows);
+  }, [client, agent.id, accountId, memory, key]);
+  const rows = data?.rows ?? [];
   // Agents without a provider quota should remain available in settings and
   // session creation, but do not occupy the compact quota strip.
   if (data && !rows.length) return null;
-  const percent = compactPercent(rows);
+  const windows = compactWindows(agent.id, rows);
+  const quotaLabel = [label + '额度', ...windows.map(row => `${row.name}剩余 ${row.remaining}%`)].join(' · ');
   return h(
     DisclosurePopover,
     {
       className: 'cp-compact-agent',
       summary: {
-        'aria-label': `${agent.name}额度`,
-        title: `${agent.name}额度`,
-        className: 'cp-compact-usage-trigger',
+        'aria-label': quotaLabel,
+        title: quotaLabel,
+        'data-account-color': account?.color,
+        className: 'cp-compact-usage-trigger' + (account?.color ? ' cp-account-quota' : ''),
       },
       trigger: h(
         React.Fragment,
         null,
         h(
           'span',
-          { className: 'cp-agent-quota-icon', 'data-agent': agent.id },
+          { className: 'cp-agent-quota-icon', 'data-agent': agent.id, 'data-account-color': account?.color },
           h(Icon, { name: 'command', size: 13 }),
         ),
-        h('span', { className: 'cp-compact-percent' }, percent),
+        h('span', { className: 'cp-compact-percent' }, windows.map(row => row.remaining).join('/') || '–'),
       ),
     },
     h(
       'div',
       { className: 'cp-popover cp-usage-detail' },
-      h('strong', null, agent.name),
+      h('strong', null, label),
       !data && h('small', null, '读取中…'),
       data?.note && h('small', { role: 'status' }, data.note),
       ...rows.map((row, index) =>
@@ -140,17 +183,21 @@ function AgentUsage({ agent, client, revision }) {
   );
 }
 
-export function SidebarUsage({ client, catalog, connected, sharedEvents, details, children }) {
-  const [revision, setRevision] = useState(0);
-  useEffect(() => setRevision((value) => value + 1), [catalog]);
+export function SidebarUsage({ client, catalog, connected, sharedEvents, details, children, accounts = [], agentAccounts = {} }) {
+
+  const codexEnabled = catalog.some(agent => agent.id === 'codex' && agentEnabled(agent));
   return h(React.Fragment, null,
     h(
       'div',
       { className: 'cp-usage-strip' },
-      catalog.some((agent) => agent.id === 'codex' && agentEnabled(agent)) && h(RateLimits, { client, sharedEvents, connected, compact: true, revision }),
+      ...(codexEnabled ? (accounts.length ? accounts : [{ id: LOCAL_CODEX_ACCOUNT }])
+        .filter(account => account.signedIn !== false)
+        .map(account => h(RateLimits, { key: account.id, client, sharedEvents, connected, compact: true, account })) : []),
       ...catalog
         .filter((a) => a.id !== 'codex' && agentEnabled(a) && (a.path || a.available))
-        .map((agent) => h(AgentUsage, { key: agent.id, agent, client, revision })),
+        .flatMap(agent => (agentAccounts[agent.id] || [{ id: LOCAL_CODEX_ACCOUNT, enabled: true }])
+          .filter(account => account.enabled)
+          .map(account => h(AgentUsage, { key: agent.id + ':' + account.id, agent, account, client }))),
       h(
         'button',
         {
@@ -161,18 +208,8 @@ export function SidebarUsage({ client, catalog, connected, sharedEvents, details
         },
         h(Icon, { name: 'more', size: 14 }),
       ),
-      h(
-        'button',
-        {
-          className: 'cp-usage-refresh',
-          onClick: () => setRevision((n) => n + 1),
-          'aria-label': '刷新额度',
-          title: '刷新额度',
-        },
-        h(Icon, { name: 'refresh', size: 13 }),
-      ),
       children,
     ),
-    connected && h(ResourceUsage, { client, connected }),
+    connected && typeof client?.call === 'function' && h(ResourceUsage, { client, sharedEvents }),
   );
 }

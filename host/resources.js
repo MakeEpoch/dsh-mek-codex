@@ -1,5 +1,6 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { RESOURCE_INTERVAL_MS, RESOURCES_SNAPSHOT } from '../shared/resources.js';
 
 const PROC_ROOT = '/proc';
 const CGROUP_ROOT = '/sys/fs/cgroup';
@@ -44,22 +45,23 @@ function emptyGroup() {
 }
 
 export function createResources(runtime, sessions) {
-  let previousAt = process.hrtime.bigint();
-  let previousDsh = process.cpuUsage();
-  let hasDshSample = false;
+  const intervalNs = BigInt(RESOURCE_INTERVAL_MS) * 1_000_000n;
+  let previousAt, previousDsh, latest, timer;
   const previousAgents = new Map();
-  return () => {
-    const now = process.hrtime.bigint();
-    const elapsed = Math.max(Number(now - previousAt) / 1e9, 0.001);
-    previousAt = now;
+  const followers = new Set();
 
-    const dshDelta = process.cpuUsage(previousDsh);
-    previousDsh = process.cpuUsage();
+  function read() {
+    const now = process.hrtime.bigint();
+    if (latest && now - previousAt < intervalNs) return latest;
+    const elapsed = previousAt === undefined ? 1 : Number(now - previousAt) / 1e9;
+
+    const usage = process.cpuUsage();
     const dsh = {
       memory: process.memoryUsage().rss,
-      cpu: hasDshSample ? Math.max(0, (dshDelta.user + dshDelta.system) / 1000 / elapsed * 100) : 0,
+      cpu: previousDsh ? Math.max(0, (usage.user - previousDsh.user + usage.system - previousDsh.system) / 10000 / elapsed) : 0,
     };
-    hasDshSample = true;
+    previousAt = now;
+    previousDsh = usage;
 
     const agentPids = new Set([
       ...(runtime?.resourcePids?.() ?? []),
@@ -79,10 +81,47 @@ export function createResources(runtime, sessions) {
     }
     for (const pid of previousAgents.keys()) if (!expanded.has(pid)) previousAgents.delete(pid);
 
-    return {
+    latest = {
       dsh,
       agent,
       sampledAt: Date.now(),
     };
-  };
+    return latest;
+  }
+
+  function publish(follower, sample) {
+    if (follower.last === sample) return;
+    follower.last = sample;
+    follower.output.snapshot(RESOURCES_SNAPSHOT, sample);
+  }
+
+  function tick() {
+    timer = undefined;
+    const sample = read();
+    for (const follower of followers) publish(follower, sample);
+    if (!followers.size) return;
+    const remaining = intervalNs - (process.hrtime.bigint() - previousAt);
+    timer = setTimeout(tick, Math.max(1, Math.ceil(Number(remaining) / 1e6)));
+    timer.unref?.();
+  }
+
+  function follow(output, { signal } = {}) {
+    if (signal?.aborted) return;
+    const follower = { output, last: null };
+    followers.add(follower);
+    const stop = () => {
+      if (!followers.delete(follower)) return;
+      signal?.removeEventListener('abort', stop);
+      if (!followers.size) {
+        clearTimeout(timer);
+        timer = undefined;
+      }
+    };
+    signal?.addEventListener('abort', stop, { once: true });
+    if (timer) publish(follower, read());
+    else tick();
+    return stop;
+  }
+
+  return { read, follow };
 }

@@ -1,13 +1,17 @@
 import React, { useEffect, useState } from 'react';
 import { Dialog } from './components/dialog.js';
 import { formatTime } from './helpers.js';
+import { LOCAL_CODEX_ACCOUNT } from '../shared/codex-accounts.js';
 const h = React.createElement;
 
-export function HistoryDialog({ client, catalog, close, onSelect }) {
+export function HistoryDialog({ client, catalog, accounts = {}, close, onSelect }) {
   const agents = catalog.filter((a) => a.id !== 'codex' && (a.available || a.path));
   const [choice, setSelected] = useState(null);
+  const [accountId, setAccountId] = useState(LOCAL_CODEX_ACCOUNT);
   const selected = agents.find(a=>a.id===choice)?.id || agents.find(a=>a.id==='agy')?.id || agents[0]?.id;
   const [importing, setImporting] = useState(false);
+  const available = (accounts[selected] || []).filter(row => row.enabled);
+  const selectedAccount = available.some(row => row.id === accountId) ? accountId : LOCAL_CODEX_ACCOUNT;
   return h(
     Dialog,
     { title: '原生会话', className: 'cp-history', onClose: close },
@@ -23,12 +27,15 @@ export function HistoryDialog({ client, catalog, close, onSelect }) {
               'aria-label': '历史来源',
               value: selected,
               disabled: importing,
-              onChange: (e) => setSelected(e.target.value),
+              onChange: (e) => { setSelected(e.target.value); setAccountId(LOCAL_CODEX_ACCOUNT); },
             },
             agents.map((a) => h('option', { key: a.id, value: a.id }, a.name)),
           ),
+          available.length > 1 && h('select', { className: 'cp-select', 'aria-label': '历史账号', value: selectedAccount, disabled: importing,
+            onChange: event => setAccountId(event.target.value) }, available.map(row => h('option', { key: row.id, value: row.id }, row.label))),
           h(NativeHistory, {
-            key: selected,
+            key: selected + ':' + selectedAccount,
+            accountId: selectedAccount,
             client,
             agentId: selected,
             onSelect,
@@ -40,7 +47,7 @@ export function HistoryDialog({ client, catalog, close, onSelect }) {
   );
 }
 
-export function NativeHistory({ client, agentId, cwd, onSelect, setImporting, global = false }) {
+export function NativeHistory({ client, agentId, accountId = LOCAL_CODEX_ACCOUNT, cwd, onSelect, setImporting, global = false }) {
   const [page, setPage] = useState(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
@@ -51,7 +58,7 @@ export function NativeHistory({ client, agentId, cwd, onSelect, setImporting, gl
     try {
       const result = await client.call(
         'agents.discover',
-        { agentId, cwd, cursor, allDirectories: global },
+        { agentId, cwd, cursor, allDirectories: global, ...(accountId !== LOCAL_CODEX_ACCOUNT && { accountId }) },
         signal,
       );
       if (!signal?.aborted)
@@ -70,7 +77,7 @@ export function NativeHistory({ client, agentId, cwd, onSelect, setImporting, gl
     const controller = new AbortController();
     void load(null, controller.signal);
     return () => controller.abort();
-  }, [global, agentId, client]);
+  }, [global, agentId, accountId, client]);
   async function open(key) {
     setBusy(true);
     setImporting?.(true);

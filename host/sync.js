@@ -2,12 +2,24 @@ import { stat } from 'node:fs/promises';
 import { createHash } from 'node:crypto';
 import { badRequest, mapThread } from './helpers.js';
 import { readTurnPage } from './turn-history.js';
+import { transcriptTurn } from './turn-items.js';
+
+const TARGET_PAGE_BYTES = 6 * 1024 * 1024;
+
+function fittingTurnCount(turns) {
+  let bytes = 0;
+  for (const [index, turn] of turns.entries()) {
+    bytes += Buffer.byteLength(JSON.stringify(turn)) + 1;
+    if (bytes > TARGET_PAGE_BYTES) return Math.max(2, index);
+  }
+  return turns.length;
+}
 
 export function createThreadSync(runtime, hub, observer, localActivity) {
   const pending = new Map();
   const snapshots = new Map();
 
-  async function load(threadId, limit, key) {
+  async function load(threadId, limit, view, key) {
     let reader = runtime;
     let { thread, readState } = await runtime.request('thread/read', { threadId, includeTurns: false });
     if (!thread) throw badRequest('线程不存在');
@@ -31,15 +43,13 @@ export function createThreadSync(runtime, hub, observer, localActivity) {
     let page;
     if (source === 'history' && stamp && old?.stamp === stamp && old.history) page = old.page;
     else {
-      page = await readTurnPage(reader, { threadId, limit, itemsView: 'full', sortDirection: 'desc' }, 30_000);
-      if (limit > 2 && Buffer.byteLength(JSON.stringify(page)) > 6 * 1024 * 1024) {
-        for (const count of [10, 5, 2, 1]) {
-          page = await readTurnPage(reader, { threadId, limit: count, itemsView: 'full', sortDirection: 'desc' }, 30_000);
-          if (Buffer.byteLength(JSON.stringify(page)) <= 6 * 1024 * 1024) break;
-        }
-        if (Buffer.byteLength(JSON.stringify(page)) > 6 * 1024 * 1024) {
-          page = await readTurnPage(reader, { threadId, limit: 1, itemsView: 'summary', sortDirection: 'desc' }, 30_000);
-        }
+      const project = view === 'transcript' ? transcriptTurn : undefined;
+      const params = { threadId, limit, itemsView: 'full', sortDirection: 'desc' };
+      page = await readTurnPage(reader, params, 30_000, project);
+      if (page.data?.length > 2) {
+        const count = fittingTurnCount(page.data);
+        // Ask for the cursor at the adjusted page boundary without rereading a series of smaller pages.
+        if (count < page.data.length) page = await readTurnPage(reader, { ...params, limit: count }, 30_000, project);
       }
     }
     const activeTurn = !verified && await localActivity?.inspect(thread);
@@ -60,15 +70,15 @@ export function createThreadSync(runtime, hub, observer, localActivity) {
     return result;
   }
 
-  function read(threadId, limit) {
-    const key = JSON.stringify([threadId, limit]);
-    if (!pending.has(key)) pending.set(key, load(threadId, limit, key).finally(() => pending.delete(key)));
+  function read(threadId, limit, view = 'full') {
+    const key = JSON.stringify([threadId, limit, view]);
+    if (!pending.has(key)) pending.set(key, load(threadId, limit, view, key).finally(() => pending.delete(key)));
     return pending.get(key);
   }
   async function sync(payload) {
     const threadId = String(payload.threadId ?? '');
     if (!threadId) throw badRequest('缺少 threadId');
-    const { thread, turns, observation, revision } = await read(threadId, 2);
+    const { thread, turns, observation, revision } = await read(threadId, 2, payload.view === 'transcript' ? 'transcript' : 'full');
     const unchanged = payload.revision === revision;
     return { thread, turns: unchanged ? undefined : turns, observation, revision, unchanged };
   }

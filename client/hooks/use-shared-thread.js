@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 
-export function useSharedThread({ client, service, topic, threadId, onSnapshot }) {
+export function useSharedThread({ client, service, topic, threadId, windowed, onSnapshot }) {
   const callback = useRef(onSnapshot);
   callback.current = onSnapshot;
   const [state, setState] = useState({ observation: null, error: '', requestedAt: 0 });
@@ -12,7 +12,10 @@ export function useSharedThread({ client, service, topic, threadId, onSnapshot }
     const sample = data => {
       callback.current({
         thread: data.thread,
-        turns: data.turnIds.map(id => data['turn:' + id]),
+        turns: data.turnIds.map(id => {
+          const turn = data['turn:' + id];
+          return windowed ? { ...turn, items: turn.itemKeys.map(key => data[key]) } : turn;
+        }),
         nextCursor: data.nextCursor,
         source: data.observation?.source,
       });
@@ -39,7 +42,8 @@ export function useSharedThread({ client, service, topic, threadId, onSnapshot }
       const request = new AbortController();
       recovery = request;
       try {
-        const result = await client.catchupThread({ threadId, streamId: current?.streamId, since: current?.seq }, request.signal);
+        const result = await client.catchupThread({ threadId, streamId: current?.streamId, since: current?.seq,
+          ...(windowed ? { view: 'window' } : {}) }, request.signal);
         if (request.signal.aborted) return;
         if (result.snapshot) current = result.snapshot;
         const missed = [...(result.patches ?? []), ...queued];
@@ -82,6 +86,6 @@ export function useSharedThread({ client, service, topic, threadId, onSnapshot }
       stop?.();
       clear();
     };
-  }, [client, service, topic, threadId]);
+  }, [client, service, topic, threadId, windowed]);
   return state;
 }

@@ -16,7 +16,9 @@ DSH 侧栏选择 **MEK Agents**。包名、面板 ID、已安装的配置、Code
 
 **Grok** 使用宿主已安装的 Grok Build CLI，依次查找 PATH、`~/.local/bin/grok` 和 `~/.grok/bin/grok`，也可指定 `agents.grok.command`。以 DSH 用户运行 `grok login`，在新聊天中选择 Grok。通过 `grok agent --no-leader stdio` 连接 ACP，按原生权限请求审批。侧栏显示该登录会话的周额度或月额度。已有同名自定义 ACP 配置时继续使用原配置。
 
-侧栏默认展开已安装 Agent 的**剩余额度**。打开侧栏时查询，可手动刷新，15 秒内复用结果。Codex 使用 app-server，agy 使用 usage --json，Claude Code 与 Gemini CLI 使用已有 OAuth 授权，OpenCode 支持 Go API 配置。Grok 只读本机 CLI 的 `auth.json`（可用 `GROK_HOME`），向 `cli-chat-proxy.grok.com` 的 billing 接口查询周额度；统一计费账号改读月额度。Cursor 签发的登录改为执行 `grok usage --json`。该命令不可用时，侧栏仍提示在 Grok 终端运行 `/usage`。仅向对应的固定官方服务请求，不刷新或保存令牌。API 代理、Pi 和其他多供应商引擎未必有统一额度；不将 token 消耗量换算成剩余额度。**偏好设置** 可设置默认 Agent、按项目记忆及默认独立 Worktree。
+本机默认账号供原有会话使用，MEK 面板保护该账号的宿主登录。Linux 上的 Claude Code、Grok、Gemini CLI、OpenCode 和 Pi 可以在 Agent 管理中添加独立账号。复制该账号的命令，在 DSH 宿主机上以运行服务的用户执行原生登录，然后回到面板启用账号。各账号使用独立的配置、凭据和历史目录。新建或导入聊天时可选账号，旧聊天沿用创建时的账号。退出现有 OpenCode 账号时，先用面板给出的命令在宿主退出相应供应商，再回到面板确认。Antigravity OAuth 使用系统钥匙串，仍使用宿主默认登录。自定义 ACP 使用其宿主配置。
+
+侧栏默认展示已启用账号的**剩余额度**。支持额度查询的账号按对应配色显示，查询结果短时间内复用。Codex 使用 app-server，agy 使用 usage --json，Claude Code 与 Gemini CLI 使用已有 OAuth 授权，OpenCode 支持 Go API 配置。Grok 只读本机 CLI 的 `auth.json`（可用 `GROK_HOME`），向 `cli-chat-proxy.grok.com` 的 billing 接口查询周额度；统一计费账号改读月额度。Cursor 签发的登录改为执行 `grok usage --json`。该命令不可用时，侧栏仍提示在 Grok 终端运行 `/usage`。仅向对应的固定官方服务请求，不刷新或保存令牌。API 代理、Pi 和其他多供应商引擎未必有统一额度；不将 token 消耗量换算成剩余额度。**偏好设置** 可设置默认 Agent、按项目记忆及默认独立 Worktree。
 
 ## 会话输入区
 
@@ -44,7 +46,7 @@ DSH 侧栏选择 **MEK Agents**。包名、面板 ID、已安装的配置、Code
 - 在侧栏打开 **原生会话**，选择 Agent，按标题或目录搜索已加载的记录。有下一页时可加载更多。也可在新聊天里按目录查找。只在接入时保存一次文字快照，重复接入会打开已有聊天。接入和浏览不会发送提示词。接入前请先停止外部任务，非 Codex 引擎没有通用的外部占用检测。
 - agy 默认合并 CLI 与 Antigravity 两个数据目录的 ACP 列表，按原来的来源恢复会话。宿主显式指定了 `--app-data-dir` 时只使用指定来源。原目录缺失时，成功回放的历史可只读查看，点「接力」另选有效工作目录。
 - Claude Code 从本机项目的 JSONL 读取用户和助手正文。Gemini CLI 通过本机项目索引读取 JSON 或 JSONL。Grok、OpenCode、Pi 和自定义 ACP 需要引擎提供 `session/list` 和 `session/load`。OpenCode v2 原目录缺失时优先从本机历史库读取匹配会话的正文。原生引擎未列出的记录不会自动补建。
-- 会话菜单 **交给其他 Agent**：选择最近文字或单条消息，编辑后创建新会话，内容保留在草稿，确认后才发送。工具输出、附件、密钥配置不自动移交。聊天里的敏感文字需自行检查。
+- 会话菜单 **交给其他 Agent**：当 Codex 的本地会话文件可读时，默认把对话路径和原工作目录填入新会话草稿。接手 Agent 按自身权限读取已落盘的记录。路径不可用时回到文字交接，也可主动选择最近文字或单条消息。创建后检查草稿再发送。
 - 同目录运行多个任务时注意写入冲突。新聊天可选择 **独立 Worktree**（Git 仓库根目录、非 detached，基于已提交 HEAD，不复制本地修改）。完成后先提交改动、释放该工作空间的运行时，在 **工作空间** 查看差异和文件状态，再确认快进合并及清理。存在工作区修改、临时目录含忽略文件、活动任务、预览过期或分叉时不强制删除。分叉需在 Git 中审查合并后再清理。清理后历史仍可读，接力时请选择仍存在的目录。
 - 配套 MEK Bot 主 Bot 当前私聊支持按引擎查找、创建、派工、查回执、跟进和停止；不代替人审批。旧 mekCodexBridge v1 仍只服务 Codex。
 

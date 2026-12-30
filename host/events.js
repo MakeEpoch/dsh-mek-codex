@@ -69,6 +69,13 @@ export class EventHub {
         state.status = params.turn?.status ?? 'completed';
       } else if (method === 'thread/status/changed') {
         state.threadStatus = params.status?.type ?? null;
+      } else if (method === 'observer/activity') {
+        // Observer notifications are the only lifecycle source for turns
+        // owned by another Codex CLI. Keep that state in the baseline too,
+        // so reconnects do not make an external active chat disappear until
+        // its next notification arrives.
+        state.running = params.running === true;
+        state.threadStatus = state.running ? 'active' : 'idle';
       }
       this.turnState.set(threadId, state);
       if (method === 'turn/completed' || (method === 'thread/status/changed' && state.threadStatus !== 'active')) {

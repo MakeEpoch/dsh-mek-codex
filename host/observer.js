@@ -4,12 +4,12 @@ import { join, isAbsolute } from 'node:path';
 import { RpcPeer } from './transport.js';
 import { CLIENT_INFO } from './constants.js';
 
-const READ_METHODS = new Set(['thread/read', 'thread/turns/list']);
+const READ_METHODS = new Set(['thread/read', 'thread/turns/list', 'thread/items/list']);
 
 // Separate read-only connection: never resumes threads or answers approvals.
 export class ReadOnlyObserver {
   constructor(config = {}) {
-    this.socketPath = config.observerSocket === false ? null : config.observerSocket || join(process.env.CODEX_HOME || join(homedir(), '.codex'), 'app-server-control/app-server-control.sock');
+    this.socketPath = config.observerSocket === false ? null : config.observerSocket || join(config.codexHome || process.env.CODEX_HOME || join(homedir(), '.codex'), 'app-server-control/app-server-control.sock');
     if (this.socketPath && !isAbsolute(this.socketPath)) throw new Error('observerSocket 必须是绝对路径');
     this.timeout = config.observerTimeoutMs ?? 1500;
     this.retryAt = 0;

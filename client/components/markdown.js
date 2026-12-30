@@ -5,7 +5,7 @@ import { FileContext } from '../file-context.js';
 import { IMAGE_MIME_TYPES, parseFileLink } from '../../shared/file-links.js';
 import { basename } from '../helpers.js';
 const h = React.createElement;
-export function Markdown({ text }) {
+export function Markdown({ text, deferImages = false }) {
   const files = useContext(FileContext);
   const components = useMemo(() => ({
       a: props => {
@@ -30,11 +30,14 @@ export function Markdown({ text }) {
           event.stopPropagation();
           files.openImage({ src, label, download: local ? files.fileUrl({ ...target, download: '1' }) : undefined }, event.currentTarget);
         } : undefined;
+        if (deferImages) return preview
+          ? h('button', { type: 'button', className: 'cp-link', onClick: preview }, `查看图片 · ${label}`)
+          : src ? h('a', { href: src, target: '_blank', rel: 'noopener noreferrer' }, `查看图片 · ${label}`) : label;
         return h('img', { src, alt: props.alt || '', loading: 'lazy', referrerPolicy: 'no-referrer',
           ...(preview && { role: 'button', tabIndex: 0, 'aria-label': `预览 ${label}`, onClick: preview,
             onKeyDown: event => { if (event.key === 'Enter' || event.key === ' ') preview(event); } }) });
       },
-    }), [files.openFile, files.openImage, files.fileUrl, files.baseDirectory]);
+    }), [deferImages, files.openFile, files.openImage, files.fileUrl, files.baseDirectory]);
   return h('div', { className: 'cp-markdown' }, h(ReactMarkdown, {
     remarkPlugins: [remarkGfm], skipHtml: true, components,
     urlTransform: url => files.openFile && parseFileLink(url) ? url : defaultUrlTransform(url),

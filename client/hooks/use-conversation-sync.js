@@ -6,7 +6,7 @@ export function mergeRecentTurns(previous, incoming) {
   return [...map.values()];
 }
 
-export function useConversationSync({ client, threadId, enabled, owned, onSnapshot, intervalMs = 3000, eventDriven, completedTurnId, recoveryRevision }) {
+export function useConversationSync({ client, threadId, enabled, owned, windowed, onSnapshot, intervalMs = 3000, eventDriven, completedTurnId, recoveryRevision }) {
   const callback = useRef(onSnapshot);
   callback.current = onSnapshot;
   const completion = useRef(completedTurnId);
@@ -15,7 +15,7 @@ export function useConversationSync({ client, threadId, enabled, owned, onSnapsh
   const [state, setState] = useState({ observation: null, error: '', requestedAt: 0 });
   useEffect(() => {
     setState({ observation: null, error: '', requestedAt: 0 });
-    if (!threadId || !enabled || typeof client.sync !== 'function') return;
+    if (!threadId || !enabled || typeof (windowed ? client.threadWindow : client.sync) !== 'function') return;
     let stopped = false, pending = false, revision, timer, failures = 0;
     let requestedCompletion, refreshQueued = false;
     const controller = new AbortController();
@@ -27,7 +27,9 @@ export function useConversationSync({ client, threadId, enabled, owned, onSnapsh
       pending = true;
       const requestedAt = Date.now();
       try {
-        const result = await client.sync({ threadId, revision }, controller.signal);
+        const result = windowed
+          ? await client.threadWindow({ threadId, revision }, controller.signal)
+          : await client.sync({ threadId, revision, view: 'transcript' }, controller.signal);
         if (stopped) return;
         failures = 0; revision = result.revision;
         callback.current(result);
@@ -59,7 +61,7 @@ export function useConversationSync({ client, threadId, enabled, owned, onSnapsh
       window.removeEventListener('focus', focus);
       document.removeEventListener('visibilitychange', focus);
     };
-  }, [client, threadId, enabled, owned, intervalMs, eventDriven, recoveryRevision]);
+  }, [client, threadId, enabled, owned, windowed, intervalMs, eventDriven, recoveryRevision]);
   useEffect(() => {
     if (completedTurnId) refreshAfterTurn.current?.(completedTurnId);
   }, [completedTurnId]);

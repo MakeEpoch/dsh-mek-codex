@@ -6,6 +6,8 @@ import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { findAgent } from './install.js';
 import { readGrokUsage } from './grok-usage.js';
+import { LOCAL_CODEX_ACCOUNT } from '../../shared/codex-accounts.js';
+import { QUOTA_CACHE_MS } from '../../shared/rate-limits.js';
 
 const run = promisify(execFile);
 function windowRow(name, used, reset) {
@@ -41,7 +43,7 @@ export function quotaRows(id, data) {
                 [g.name, b.name || b.window || b.id].filter(Boolean).join(' · '),
                 b.remaining_fraction,
                 b.reset_time,
-              ),
+              ).map(row => typeof b.id === 'string' ? { ...row, bucketId: b.id.slice(0, 100) } : row),
         ),
       );
     }
@@ -87,17 +89,17 @@ async function request(url, token, body, headers = {}) {
   if (!result.ok) throw new Error([401, 403].includes(result.status) ? 'login' : 'unavailable');
   return result.json();
 }
-async function read(id, dir, config, codex) {
-  const env = config.agents?.[id]?.env || {};
+async function read(id, dir, config, codex, profile) {
+  const env = profile?.isolatedEnv ? profile.env : { ...process.env, ...config.agents?.[id]?.env };
   const home = env.HOME || homedir();
-  const agentConfig = config.agents?.[id];
+  const agentConfig = profile ?? config.agents?.[id];
   if (id === 'codex') return codex();
-  if (id === 'grok') return readGrokUsage({ dir, env, home, command: agentConfig?.command });
+  if (id === 'grok') return readGrokUsage({ dir, env, home, command: agentConfig?.command, isolatedEnv: profile?.isolatedEnv });
   if (id === 'agy') {
     const bin = findAgent(dir, id, agentConfig?.command);
     const { stdout } = await run(bin, ['usage', '--json'], {
       cwd: home,
-      env: { ...process.env, ...env },
+      env,
       timeout: 15000,
       maxBuffer: 1024 * 1024,
     });
@@ -105,35 +107,31 @@ async function read(id, dir, config, codex) {
   }
   if (id === 'claude') {
     if (
-      env.ANTHROPIC_BASE_URL ||
-      process.env.ANTHROPIC_BASE_URL ||
-      env.ANTHROPIC_API_KEY ||
-      process.env.ANTHROPIC_API_KEY
+      env.ANTHROPIC_BASE_URL || env.ANTHROPIC_API_KEY
     )
       throw new Error('custom');
-    const root = env.CLAUDE_CONFIG_DIR || process.env.CLAUDE_CONFIG_DIR || join(home, '.claude');
+    const root = env.CLAUDE_CONFIG_DIR || join(home, '.claude');
     const auth = await nativeFile(join(root, '.credentials.json'));
     const token =
-      env.CLAUDE_CODE_OAUTH_TOKEN || process.env.CLAUDE_CODE_OAUTH_TOKEN || auth.claudeAiOauth?.accessToken;
+      env.CLAUDE_CODE_OAUTH_TOKEN || auth.claudeAiOauth?.accessToken;
     return request('https://api.anthropic.com/api/oauth/usage', token, null, {
       'anthropic-beta': 'oauth-2025-04-20',
     });
   }
   if (id === 'gemini') {
-    if (env.GEMINI_API_KEY || process.env.GEMINI_API_KEY || env.GOOGLE_API_KEY || process.env.GOOGLE_API_KEY)
+    if (env.GEMINI_API_KEY || env.GOOGLE_API_KEY)
       throw new Error('custom');
-    const token = (await nativeFile(join(home, '.gemini', 'oauth_creds.json'))).access_token;
+    const token = (await nativeFile(join(env.GEMINI_CLI_HOME || home, '.gemini', 'oauth_creds.json'))).access_token;
     const base = 'https://cloudcode-pa.googleapis.com/v1internal:';
     const project =
       env.GOOGLE_CLOUD_PROJECT ||
-      process.env.GOOGLE_CLOUD_PROJECT ||
       (await request(base + 'loadCodeAssist', token, { metadata: { ideType: 'GEMINI_CLI', pluginType: 'GEMINI' } }))
         .cloudaicompanionProject;
     if (!project) throw new Error('unavailable');
     return request(base + 'retrieveUserQuota', token, { project });
   }
   if (id === 'opencode') {
-    const root = env.XDG_DATA_HOME || process.env.XDG_DATA_HOME || join(home, '.local/share');
+    const root = env.XDG_DATA_HOME || join(home, '.local/share');
     let db, entry;
     try {
       db = new DatabaseSync(join(root, 'opencode/opencode.db'), { readOnly: true });
@@ -160,11 +158,15 @@ async function read(id, dir, config, codex) {
 }
 export function createUsage(dir, config, registry, codex) {
   const cache = new Map();
-  return async ({ agentId }) => {
-    registry.get(agentId);
-    const previous = cache.get(agentId);
+  const usage = async ({ agentId, accountId = LOCAL_CODEX_ACCOUNT }) => {
+    const engine = registry.get(agentId);
+    const profile = accountId !== LOCAL_CODEX_ACCOUNT ? engine.service.accountSpec?.(accountId) : undefined;
+    if (accountId !== LOCAL_CODEX_ACCOUNT && !profile) throw new Error('该 Agent 未配置独立账号');
+    const key = agentId + ':' + accountId;
+    const previous = cache.get(key);
     if (previous && previous.until > Date.now()) return previous.promise;
-    const promise = read(agentId, dir, config, codex)
+    const entry = { until: Infinity, promise: null };
+    const promise = read(agentId, dir, config, codex, profile)
       .then((data) => {
         const rows = quotaRows(agentId, data);
         const credits = agentId === 'codex' ? data.buckets?.find((b) => b.credits)?.credits : null;
@@ -184,8 +186,14 @@ export function createUsage(dir, config, registry, codex) {
         else if (err.message === 'go') note = '仅支持 OpenCode Go 的本地 API 配置，未检测到可查询的 Go 订阅。';
         else if (err.message === 'custom') note = '额度由实际模型供应商管理，请在供应商处查看。';
         return { rows: [], at: Date.now(), note };
+      }).then(value => {
+        entry.until = Date.now() + (value.rows.length ? QUOTA_CACHE_MS : 15_000);
+        return value;
       });
-    cache.set(agentId, { promise, until: Date.now() + 15000 });
+    entry.promise = promise;
+    cache.set(key, entry);
     return promise;
   };
+  usage.invalidate = (agentId, accountId) => cache.delete(agentId + ':' + accountId);
+  return usage;
 }

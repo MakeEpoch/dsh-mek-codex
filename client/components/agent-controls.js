@@ -107,16 +107,16 @@ export function AgentComposer({ info, client, draft, save, images, busy, setBusy
       setBusy(false);
     }
   }
-  const locked = busy || running || voice.active || info.configuring || !!info.queue?.length;
+  const locked = busy || voice.active || info.configuring;
   const usage = info.usage;
   return h(
     'div',
     { className: 'cp-composer-shell', style: { paddingBottom: 16 } },
     info.queue?.length > 0 &&
       h(
-        'details',
-        { className: 'cp-agent-queue' },
-        h('summary', null, '排队消息 · ' + info.queue.length + (running ? '' : '（已暂停）')),
+        'div',
+        { className: 'cp-agent-queue', 'aria-label': '排队消息' },
+        h('div', { className: 'cp-agent-queue-heading' }, '排队消息 · ' + info.queue.length),
         info.queueError && h('div', { role: 'alert' }, info.queueError),
         info.queue.map((q) =>
           h(
@@ -130,7 +130,7 @@ export function AgentComposer({ info, client, draft, save, images, busy, setBusy
                 disabled: busy,
                 onClick: () => run('update', { action: 'dequeue', value: q.requestId }),
               },
-              '撤回',
+              '删除',
             ),
           ),
         ),
@@ -207,7 +207,7 @@ export function AgentComposer({ info, client, draft, save, images, busy, setBusy
         rows: 3,
         maxLength: 32000,
         'aria-label': '输入消息',
-        placeholder: running ? '任务运行中，可排队发送下一条…' : commands.length ? '描述任务，输入 / 选择命令' : '描述任务…',
+        placeholder: running ? '任务运行中，Ctrl+Enter 排队下一条…' : commands.length ? '描述任务，输入 / 选择命令' : '描述任务，Ctrl+Enter 排队…',
         onChange: (e) => {
           const text = e.target.value;
           save(text, images);
@@ -251,7 +251,7 @@ export function AgentComposer({ info, client, draft, save, images, busy, setBusy
                 [next]?.scrollIntoView({ block: 'nearest' });
               return;
             }
-            if ((e.key === 'Tab' || e.key === 'Enter') && !e.shiftKey) {
+            if ((e.key === 'Tab' || e.key === 'Enter') && !e.shiftKey && !e.ctrlKey && !e.metaKey) {
               e.preventDefault();
               select(matches[index] || matches[0]);
               return;
@@ -259,7 +259,8 @@ export function AgentComposer({ info, client, draft, save, images, busy, setBusy
           }
           if (e.key === 'Enter' && !e.shiftKey) {
             e.preventDefault();
-            if (!locked) void send();
+            if (e.ctrlKey || e.metaKey) void send(true);
+            else if (!locked) void send();
           }
         },
       }),
@@ -339,13 +340,6 @@ export function AgentComposer({ info, client, draft, save, images, busy, setBusy
               onClick: voice.active ? voice.finish : voice.start,
             },
             h(Icon, { name: voice.active ? 'check' : 'mic', size: 17 }),
-          ),
-        running &&
-          (draft.trim() || images.length > 0) &&
-          h(
-            'button',
-            { className: 'cp-btn', disabled: busy || voice.active, onClick: () => send(true) },
-            '排队发送',
           ),
         running
           ? h(

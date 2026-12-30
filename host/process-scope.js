@@ -44,9 +44,17 @@ export function scopeCommand(command, args, label) {
 }
 
 export function spawnAgent(command, args, options = {}, label = 'agent') {
-  if (!scopeEnabled()) return spawn(command, args, options);
-  const scoped = scopeCommand(command, args, label);
-  const child = spawn(scoped.command, scoped.args, options);
+  const { isolatedEnv, ...spawnOptions } = options;
+  if (!scopeEnabled()) return spawn(command, args, spawnOptions);
+  const busKeys = ['XDG_RUNTIME_DIR', 'DBUS_SESSION_BUS_ADDRESS'];
+  const scoped = isolatedEnv
+    ? scopeCommand('/usr/bin/env', [...busKeys.flatMap(key => ['-u', key]), command, ...args], label)
+    : scopeCommand(command, args, label);
+  if (isolatedEnv) {
+    const busEnv = Object.fromEntries(busKeys.filter(key => process.env[key]).map(key => [key, process.env[key]]));
+    spawnOptions.env = { ...spawnOptions.env, ...busEnv };
+  }
+  const child = spawn(scoped.command, scoped.args, spawnOptions);
   child.scopeUnit = scoped.unit;
   return child;
 }

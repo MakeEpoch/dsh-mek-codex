@@ -48,8 +48,7 @@ export function createOperationService({ runtime, store, hub, approvals, sync, o
     version: 1,
     ...(follow ? { follow } : {}),
     async list({ searchTerm, cursor, cwd, archived } = {}) {
-      const result = await handlers.list({ searchTerm, cursor, cwd, archived, limit: 30 });
-      return { threads: result.data.map(({ id, title, cwd, status }) => ({ threadId: id, title, cwd, status })), nextCursor: result.nextCursor };
+      return listOperations(handlers.list, { searchTerm, cursor, cwd, archived });
     },
     async create({ cwd }) {
       const { thread } = await operations.startBotThread({ cwd });
@@ -142,11 +141,20 @@ export function createOperationService({ runtime, store, hub, approvals, sync, o
       return { threadId, turns: turns.map(turn => turnView(turn, pendingApproval(threadId, turn.id))), nextCursor };
     },
     subscribe(listener) {
-      return hub.subscribe(({ method }) => {
-        if (['turn/started', 'turn/completed', 'approval/requested', 'approval/resolved', 'runtime/changed'].includes(method)) {
-          void Promise.resolve().then(listener).catch(() => {});
-        }
-      });
+      return subscribeOperationChanges(hub, listener);
     },
   };
+}
+
+export async function listOperations(list, { searchTerm, cursor, cwd, archived } = {}) {
+  const result = await list({ searchTerm, cursor, cwd, archived, limit: 30 });
+  return { threads: result.data.map(({ id, title, cwd, status }) => ({ threadId: id, title, cwd, status })), nextCursor: result.nextCursor };
+}
+
+export function subscribeOperationChanges(hub, listener) {
+  return hub.subscribe(({ method }) => {
+    if (['turn/started', 'turn/completed', 'approval/requested', 'approval/resolved', 'runtime/changed'].includes(method)) {
+      void Promise.resolve().then(listener).catch(() => {});
+    }
+  });
 }

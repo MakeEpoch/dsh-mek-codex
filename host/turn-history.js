@@ -1,9 +1,9 @@
 import { withoutGeneratedImageResults } from './turn-items.js';
 
-export async function readTurnPage(reader, params, timeoutMs) {
+export async function readTurnPage(reader, params, timeoutMs, projectTurn = withoutGeneratedImageResults) {
   try {
     const page = await reader.request('thread/turns/list', params, timeoutMs);
-    return Array.isArray(page?.data) ? { ...page, data: page.data.map(withoutGeneratedImageResults) } : page;
+    return Array.isArray(page?.data) ? { ...page, data: page.data.map(projectTurn) } : page;
   } catch (error) {
     // Codex loads the new thread before the first user turn creates its rollout.
     const beforeFirstMessage = error?.code === -32600

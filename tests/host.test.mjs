@@ -95,17 +95,20 @@ test('concurrent sends invoke turn/start once and uncertainty blocks retries', a
   assert.equal(count, 1);
 });
 
-test('active turns are limited globally while multiple sessions remain owned', async t => {
+test('active turns can run concurrently across owned sessions', async t => {
   const { handlers, runtime, hub } = setup(t);
-  let resolve;
-  runtime.request = () => new Promise(r => { resolve = r; });
+  const pending = [];
+  runtime.request = () => new Promise(resolve => pending.push(resolve));
   const first = handlers.send({ threadId: 't1', text: 'first' });
-  await assert.rejects(handlers.send({ threadId: 't2', text: 'second' }), { code: 'turn-capacity' });
-  resolve({ turn: { id: 'turn-1' } });
+  const second = handlers.send({ threadId: 't2', text: 'second' });
+  assert.equal(pending.length, 2);
+  pending[0]({ turn: { id: 'turn-1' } });
+  pending[1]({ turn: { id: 'turn-2' } });
   await first;
+  await second;
   hub.push('turn/completed', { threadId: 't1', turn: { id: 'turn-1', status: 'completed' } });
-  runtime.request = async () => ({ turn: { id: 'turn-2' } });
-  assert.equal((await handlers.send({ threadId: 't2', text: 'second' })).turnId, 'turn-2');
+  hub.push('turn/completed', { threadId: 't2', turn: { id: 'turn-2', status: 'completed' } });
+  assert.equal((await handlers.health()).activeTurns, 0);
 });
 test('persist failure prevents dispatch; corrupt state blocks sends', async t => {
   const { handlers, runtime, store, dir } = setup(t);
@@ -153,8 +156,8 @@ test('refresh preserves unknown send outcome without a turn id', async t => {
 test('writes require an explicitly entered thread', async t => {
   const { handlers, runtime } = setup(t);
   runtime.owns.clear();
-  for (const name of ['send', 'steer', 'interrupt', 'queue.add', 'settings']) {
-    await assert.rejects(handlers[name]({ threadId: 't1', text: 'hello', model: 'example' }), { code: 'not-owned' });
+  for (const name of ['send', 'steer', 'interrupt', 'queue.add', 'queue.delete', 'settings']) {
+    await assert.rejects(handlers[name]({ threadId: 't1', text: 'hello', model: 'example', queuedSubmissionId: 'queued-1' }), { code: 'not-owned' });
   }
 });
 test('steering and queueing preserve image-only and mixed inputs', async t => {
@@ -169,6 +172,13 @@ test('steering and queueing preserve image-only and mixed inputs', async t => {
   assert.deepEqual(calls[0].slice(0, 2), ['turn/steer', { threadId: 't1', expectedTurnId: 'active', input: [image] }]);
   assert.equal(calls[1][0], 'thread/queue/add');
   assert.deepEqual(calls[1][1].input, [{ type: 'text', text: 'context', text_elements: [] }, image]);
+});
+test('queued Codex messages can be deleted by submission ID', async t => {
+  const { handlers, runtime } = setup(t);
+  const calls = [];
+  runtime.request = async (...args) => { calls.push(args); return { deleted: true }; };
+  assert.deepEqual(await handlers['queue.delete']({ threadId: 't1', queuedSubmissionId: 'queued-1' }), { deleted: true });
+  assert.deepEqual(calls, [['thread/queue/delete', { threadId: 't1', queuedSubmissionId: 'queued-1' }, 30_000]]);
 });
 test('native read state is listed and marked against the revision the viewer saw', async t => {
   const { handlers, runtime } = setup(t);
@@ -273,6 +283,18 @@ test('event replay after release cannot restore obsolete ownership', async t => 
   assert.equal(result.events.length, 1);
   assert.equal(result.presence.t1.owned, false);
   assert.equal(result.presence.t1.running, false);
+});
+
+test('observer activity survives a full event baseline for an external Codex session', async t => {
+  const { handlers, hub } = setup(t);
+  hub.push('observer/activity', { threadId: 'external', running: true });
+  const active = await handlers.events({ since: 0, timeoutMs: 0 });
+  assert.equal(active.presence.external.owned, false);
+  assert.equal(active.presence.external.threadStatus, 'active');
+
+  hub.push('observer/activity', { threadId: 'external', running: false, completed: true });
+  const idle = await handlers.events({ since: 0, timeoutMs: 0 });
+  assert.equal(idle.presence.external.threadStatus, 'idle');
 });
 
 test('new chat keeps an explicitly chosen native project and rejects unknown project IDs', async t => {

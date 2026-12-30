@@ -5,12 +5,16 @@ import { createWorkspaces } from './agents/workspaces.js';
 import { installAgentWeb } from './agents/web.js';
 import { createSessions } from './agents/sessions.js';
 import { homedir } from 'node:os';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 import { PLUGIN_NAME, ENDPOINT, LEGACY_ENDPOINT, STATE_DIRECTORY } from '../shared/identity.js';
 import { MAX_BODY_BYTES } from './constants.js';
 import { createCodexAdapter } from './codex-adapter.js';
 import { createRegistry } from './agents/registry.js';
 import { createResources } from './resources.js';
+import { createCodexAccounts } from './codex-accounts.js';
+import { installCodexRouting } from './codex-routing.js';
+import { codexThreadId } from '../shared/codex-accounts.js';
+import { RESOURCES_TOPIC } from '../shared/resources.js';
 export const name = PLUGIN_NAME;
 export const inject = ['connection'];
 
@@ -32,14 +36,38 @@ export function apply(ctx, config = {}) {
     config.stateDir || join(process.env.DSH_HOME ? process.env.DSH_HOME : join(homedir(), '.dsh'), STATE_DIRECTORY);
   const registry = createRegistry();
   const projects = createProjects(stateDir);
-  const codex = createCodexAdapter(ctx, config, stateDir, projects);
-  registry.register(codex);
+  const codexAccountsDir = config.codexAccountsDir || resolve(stateDir, 'codex-accounts');
+  const agentAccountsDir = join(stateDir, 'agent-accounts');
+  const codex = createCodexAdapter(ctx, { ...config, codexAccountsDir, agentAccountsDir }, stateDir, projects);
+  const accounts = createCodexAccounts({ ...config, codexAccountsDir }, stateDir, codex, row => {
+    const qualify = id => codexThreadId(row.id, id);
+    const scopedProjects = {
+      ...projects,
+      resolve: thread => projects.resolve({ ...thread, id: qualify(thread.id) }),
+      assign: payload => projects.assign({ ...payload, threadId: qualify(payload.threadId) }),
+      sessions: { list: () => [] },
+    };
+    return createCodexAdapter(ctx, {
+      ...config, codexHome: row.home, codexAccountsDir, agentAccountsDir, installDir: stateDir,
+      observerSocket: config.observerSocket === false ? false : undefined, globalStateFile: undefined,
+    }, join(stateDir, 'account-state', row.id), scopedProjects, thread => ({ ...thread, id: qualify(thread.id), accountId: row.id }));
+  });
+  const handlers = { ...codex.handlers };
+  const routing = installCodexRouting(ctx, codex, accounts, handlers);
+  registry.register({ ...codex, service: routing.service });
   const sessions = createSessions(registry, stateDir, config, projects);
   projects.sessions = sessions;
-  ctx.provide?.('mekCodexBridge', codex.service);
+  ctx.provide?.('mekCodexBridge', routing.service);
   ctx.provide?.('mekAgentBridge', registry.bridge);
-  const { handlers, files, eventStream } = codex;
-  handlers['system.resources'] = createResources(codex.runtime, sessions);
+  const resources = createResources({ resourcePids: () => [
+    ...codex.runtime.resourcePids(), ...accounts.entries().flatMap(row => row.adapter?.runtime.resourcePids() ?? []),
+  ] }, sessions);
+  handlers['system.resources'] = resources.read;
+  ctx.inject?.(['mekEvents'], scope => {
+    const events = scope.get('mekEvents');
+    if (events?.version !== 1) return;
+    scope.effect(() => events.register(RESOURCES_TOPIC, resources.follow), 'codex-panel: shared resource usage');
+  });
   setupInstaller(handlers,stateDir,registry,config);
   handlers['agents.usage']=createUsage(stateDir,config,registry,handlers['rate-limits.read']);
   installAgentWeb(ctx, handlers, registry, sessions);
@@ -47,7 +75,7 @@ export function apply(ctx, config = {}) {
   const spaces = createWorkspaces(
     stateDir,
     (paths) =>
-      codex.occupied(paths) ||
+      codex.occupied(paths) || accounts.entries().some(row => row.adapter?.occupied(paths)) ||
       sessions
         .list()
         .some(
@@ -65,7 +93,7 @@ export function apply(ctx, config = {}) {
       path: `/api/${endpoint}`,
       methods: ['POST'],
       requestBody: 'streaming',
-      async fetch(request) {
+      async fetch(request, peer) {
         const contentType = request.headers.get('content-type')?.split(';')[0];
         if (contentType !== 'application/json') return new Response('JSON required', { status: 415 });
         let message;
@@ -91,7 +119,7 @@ export function apply(ctx, config = {}) {
           };
         } else {
           try {
-            result = { ok: true, value: await handler(message.payload.payload ?? {}) };
+            result = { ok: true, value: await routing.dispatch(message.payload.method, message.payload.payload ?? {}, peer) };
           } catch (error) {
             result = {
               ok: false,
@@ -116,7 +144,7 @@ export function apply(ctx, config = {}) {
         path: `/api/${ENDPOINT}/file`,
         methods: ['GET', 'HEAD'],
         requestBody: 'buffered',
-        fetch: files.fetch,
+        fetch: routing.fetchFile,
       }),
     );
     disposeRpcs.push(
@@ -124,7 +152,7 @@ export function apply(ctx, config = {}) {
         path: `/api/${ENDPOINT}/events`,
         methods: ['GET'],
         requestBody: 'buffered',
-        fetch: eventStream.fetch,
+        fetch: routing.eventStream.fetch,
       }),
     );
     return async () => {
@@ -134,6 +162,7 @@ export function apply(ctx, config = {}) {
         /* route already gone */
       }
       sessions.close();
+      await routing.close();
       projects.close();
       await registry.close();
     };

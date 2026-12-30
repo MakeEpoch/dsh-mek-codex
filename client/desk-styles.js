@@ -45,7 +45,8 @@ export const DESK_CSS = `
 .cp-group-row.current-project .cp-group-folder{color:var(--cp-accent)}
 .cp-thread-info{display:grid;flex:1;min-width:0;gap:1px}
 .cp-thread-meta{display:flex;gap:5px;align-items:center;color:var(--cp-muted);font-size:11px;line-height:16px;white-space:nowrap;overflow:hidden}
-.cp-thread-meta:after{content:attr(data-label)}
+.cp-thread-meta:after,.cp-thread-engine:before{content:attr(data-label)}
+.cp-thread-engine{flex:none;max-width:60%;overflow:hidden;text-overflow:ellipsis;padding:0 5px;border-radius:5px;line-height:15px;font-weight:550;color:var(--cp-account-fg,var(--cp-muted));background:var(--cp-account-bg,var(--cp-soft))}
 .cp-thread.selected{background:var(--cp-tint)}
 .cp-thread.selected .cp-thread-title{color:var(--cp-accent);font-weight:600}
 .cp-thread:has(.cp-unread-dot) .cp-thread-title{font-weight:650}
@@ -115,18 +116,17 @@ export const DESK_CSS = `
 .cp-tab-meta{display:none;color:var(--cp-muted);font-size:10px;line-height:1.2;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .cp-tab-draft{color:var(--cp-accent)}
 .cp-tab .cp-icon-btn{width:24px;height:26px}
-.cp-chat-header:has(> .cp-tabs)>.cp-chat-heading{display:none}
-.cp-chat-header>.cp-tabs{order:0;flex:0 1 auto;min-width:0;max-width:min(72vw,760px);height:100%;background:transparent;border:0;padding:0}
-.cp-chat-header>.cp-tabs>div{min-width:0;height:100%;overflow:auto;scrollbar-width:none}
+.cp-chat-header:has(> .cp-tabs)>:is(.cp-chat-heading,.cp-spacer){display:none}
+.cp-chat-header>.cp-tabs{flex:1 1 0;min-width:0;height:100%;background:transparent;border:0;padding:0}
+.cp-chat-header>.cp-tabs>div{flex:1;min-width:0;height:100%;overflow:auto;scrollbar-width:none}
 .cp-chat-header>.cp-tabs .cp-tab{height:46px;padding:0 4px 0 8px;border-right:1px solid var(--cp-line);border-radius:7px 7px 0 0}
 .cp-chat-header>.cp-tabs .cp-tab[data-active=true]{background:var(--cp-side);box-shadow:inset 0 -2px var(--cp-accent)}
-.cp-chat-header>.cp-tabs .cp-tab>button:first-child{font-size:11px}
+.cp-chat-header>.cp-tabs .cp-tab>button:first-child{font-size:11px;text-align:left}
 .cp-chat-header>.cp-tabs .cp-tab[data-active=true]>button:first-child{gap:5px}
-.cp-chat-header>.cp-tabs .cp-tab[data-active=true] .cp-tab-copy{display:grid;align-content:center;gap:1px}
+.cp-chat-header>.cp-tabs .cp-tab[data-active=true] .cp-tab-copy{display:grid;align-content:center;justify-items:start;gap:1px}
 .cp-chat-header>.cp-tabs .cp-tab[data-active=true] .cp-tab-title{max-width:none;overflow:visible;text-overflow:clip}
 .cp-chat-header>.cp-tabs .cp-tab[data-active=true] .cp-tab-meta{display:block}
-.cp-chat-header:has(> .cp-tabs)>.cp-header-state,.cp-chat-header:has(> .cp-tabs)>.cp-header-spacer{display:flex}
-.cp-header-state,.cp-header-spacer{display:none}
+.cp-header-state{flex:none}
 .cp-choices{margin:14px 0 10px;padding:0;border:0;min-width:0}
 .cp-choices legend{font-size:13px;margin-bottom:6px;padding:0}
 .cp-choices>div{display:flex;gap:6px;flex-wrap:wrap}
@@ -137,7 +137,6 @@ export const DESK_CSS = `
 @media(pointer:coarse){.cp-tab .cp-icon-btn{width:32px;height:34px}.cp-root .cp-thread-tools button{width:30px;height:34px}.cp-thread-row:has(.cp-thread-tools) .cp-thread{padding-right:98px}}
 
 @media(max-width:760px){
-  .cp-chat-header>.cp-tabs{max-width:72vw}
   .cp-chat-header>.cp-tabs .cp-tab{padding-left:5px}
   .cp-chat-header>.cp-tabs .cp-tab[data-active=true] .cp-tab-meta{display:none}
 }
@@ -173,18 +172,15 @@ export const DESK_CSS = `
 @media(max-height:550px){.cp-budgets{max-height:18vh}.cp-sidebar-top{height:42px}.cp-views{margin-block:4px}}
 
 /* Compact Orca-style quota strip. Details stay inside the popover until requested. */
-.cp-usage-strip{display:flex;align-items:center;gap:7px;min-height:34px;padding:2px 3px;border-top:1px solid var(--cp-line)}
+.cp-usage-strip{display:flex;align-items:center;flex-wrap:wrap;gap:7px;min-height:34px;padding:2px 3px;border-top:1px solid var(--cp-line)}
 .cp-usage-strip>.cp-menu{flex:none}
 .cp-compact-usage-trigger{display:flex!important;align-items:center;gap:4px!important;width:auto!important;height:27px!important;padding:3px 4px!important;border-radius:7px!important;color:var(--cp-muted)}
 .cp-compact-usage-trigger:hover,.cp-menu[open]>.cp-compact-usage-trigger{background:var(--cp-hover);color:var(--cp-fg)}
-.cp-agent-quota-icon{display:grid;place-items:center;width:18px;height:18px;border-radius:50%;color:var(--cp-muted);background:var(--cp-soft)}
-.cp-agent-quota-icon[data-agent=codex]{color:var(--cp-accent);background:var(--cp-tint)}
-.cp-agent-quota-icon[data-agent=claude]{color:#b8663f;background:light-dark(#ffede4,#402a22)}
-.cp-agent-quota-icon[data-agent=agy]{color:#5486d8;background:light-dark(#e9f0ff,#263550)}
-.cp-compact-percent{font-size:11px;line-height:18px;font-variant-numeric:tabular-nums;color:var(--cp-fg)}
-.cp-usage-more,.cp-usage-refresh{display:grid;place-items:center;border:0;background:transparent;color:var(--cp-muted);border-radius:6px;width:25px;height:25px;padding:4px}
+.cp-agent-quota-icon{display:grid;place-items:center;width:18px;height:18px;border-radius:50%;color:var(--cp-account-fg,var(--cp-muted));background:var(--cp-account-bg,var(--cp-soft))}
+.cp-compact-percent{font-size:11px;line-height:18px;white-space:nowrap;font-variant-numeric:tabular-nums;color:var(--cp-fg)}
+.cp-usage-more{display:grid;place-items:center;border:0;background:transparent;color:var(--cp-muted);border-radius:6px;width:25px;height:25px;padding:4px}
 .cp-usage-more{margin-left:auto}
-.cp-usage-more:hover,.cp-usage-refresh:hover{background:var(--cp-hover);color:var(--cp-fg)}
+.cp-usage-more:hover{background:var(--cp-hover);color:var(--cp-fg)}
 .cp-resource-strip{display:flex;align-items:center;gap:8px;padding:0 8px 3px;color:var(--cp-muted);font-size:10px;line-height:16px;white-space:nowrap;overflow:hidden;font-variant-numeric:tabular-nums}
 .cp-resource-item{min-width:0;overflow:hidden;text-overflow:ellipsis}
 .cp-resource-item b{color:var(--cp-fg);font-weight:600}
@@ -205,7 +201,15 @@ export const DESK_CSS = `
 .cp-usage-detail .cp-quota-bucket h4{margin:7px 0 0;font-size:11px}
 .cp-usage-detail .cp-quota-status{margin:5px 0;font-size:11px}
 .cp-rate-limits.cp-compact-quota{flex:none}
-@media(max-width:760px){.cp-usage-strip{gap:4px}.cp-usage-detail{position:fixed;left:8px;right:8px;bottom:42px;width:auto;max-height:55vh}.cp-compact-usage-trigger{padding-inline:3px!important}.cp-usage-more,.cp-usage-refresh{width:29px;height:29px}}
+@media(max-width:760px){.cp-usage-strip{gap:4px}.cp-usage-detail{position:fixed;left:8px;right:8px;bottom:42px;width:auto;max-height:55vh}.cp-compact-usage-trigger{padding-inline:3px!important}.cp-usage-more{width:29px;height:29px}}
 
-.cp-codex-dot{font-size:10px;font-weight:700;line-height:1}
+.cp-root :is([data-account-color],[data-agent=agy]:not([data-account-color])){--cp-account-fg:light-dark(#2756ba,#a3bbff);--cp-account-bg:light-dark(#e9efff,#273557)}
+.cp-root :is([data-account-color=teal],[data-agent=opencode]:not([data-account-color])){--cp-account-fg:light-dark(#14675d,#8de0d1);--cp-account-bg:light-dark(#def4ef,#1e423d)}
+.cp-root :is([data-account-color=violet],[data-agent=gemini]:not([data-account-color])){--cp-account-fg:light-dark(#7043aa,#d1affb);--cp-account-bg:light-dark(#f0e8fb,#3f2e56)}
+.cp-root :is([data-account-color=amber],[data-agent=claude]:not([data-account-color])){--cp-account-fg:light-dark(#915411,#ffd098);--cp-account-bg:light-dark(#fff0dc,#51381e)}
+.cp-root :is([data-account-color=rose],[data-agent=pi]:not([data-account-color])){--cp-account-fg:light-dark(#a04165,#ffa9c8);--cp-account-bg:light-dark(#fce8ef,#512c3c)}
+.cp-root :is([data-account-color=slate],[data-agent=grok]:not([data-account-color])){--cp-account-fg:light-dark(#4b617a,#bacde2);--cp-account-bg:light-dark(#e8eef4,#303c4b)}
+.cp-root .cp-account-quota,.cp-root .cp-account-quota:hover,.cp-root .cp-menu[open]>.cp-account-quota{background:var(--cp-account-bg);color:var(--cp-account-fg);padding-inline:7px!important}
+.cp-account-quota .cp-compact-percent{color:inherit;font-weight:600}
+.cp-account-quota-dot{width:6px;height:6px;border-radius:50%;background:currentColor}
 `;

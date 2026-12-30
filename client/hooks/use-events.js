@@ -3,10 +3,11 @@ import { EVENT_TIMEOUT_MS } from '../constants.js';
 import { decisionLabel } from '../helpers.js';
 import { appendReasoningDelta } from '../reasoning.js';
 import { followSharedEvents } from '../event-stream.js';
+import { CODEX_ACCOUNTS_CHANGED } from '../../shared/codex-accounts.js';
 
-export function useEvents({ client, sharedEvents, connected, pushNotice, setLiveByThread, setPresence, setApprovals, onListChanged, onHealth, onExternalActivity, setLocalActivity, onReadState, onTitleChanged, onReset }) {
+export function useEvents({ client, sharedEvents, connected, pushNotice, setLiveByThread, setPresence, setApprovals, onListChanged, onHealth, onExternalActivity, setLocalActivity, onReadState, onTitleChanged, onReset, onAccountsChanged }) {
   const callbacks = useRef(null);
-  callbacks.current = { onListChanged, onHealth, onExternalActivity, onReadState, onTitleChanged, onReset };
+  callbacks.current = { onListChanged, onHealth, onExternalActivity, onReadState, onTitleChanged, onReset, onAccountsChanged };
   const cursor = useRef({ since: 0 });
   const localActivity = useRef({});
   const [source, setSource] = useState(null);
@@ -15,7 +16,7 @@ export function useEvents({ client, sharedEvents, connected, pushNotice, setLive
       const { method, params } = event;
       const threadId = params?.threadId ?? null;
       if (method === 'observer/activity' || method === 'observer/disconnected') {
-        callbacks.current.onExternalActivity?.(threadId, params?.running);
+        callbacks.current.onExternalActivity?.(threadId, params?.running, params?.accountId);
         return;
       }
       const setLive = (update) => setLiveByThread(previous => ({ ...previous, [threadId]: { ...(typeof update === 'function' ? update(previous[threadId] ?? {}) : update), updatedAt: Date.now() } }));
@@ -167,7 +168,9 @@ export function useEvents({ client, sharedEvents, connected, pushNotice, setLive
     const events = (result.events ?? []).filter(event => event.seq === undefined || event.seq > cursor.current.since);
     cursor.current = { since: result.lastSeq ?? cursor.current.since, streamId: result.streamId ?? cursor.current.streamId };
     for (const event of events) {
-      if (event.method === 'thread/readState/changed') {
+      if (event.method === CODEX_ACCOUNTS_CHANGED && (recovering || event.at >= subscribedAt)) {
+        callbacks.current.onAccountsChanged?.(event.params);
+      } else if (event.method === 'thread/readState/changed') {
         if ((recovering && !result.reset || event.at >= subscribedAt) && event.params?.readState?.revision) {
           callbacks.current.onReadState?.(event.params.threadId, event.params.readState);
         }

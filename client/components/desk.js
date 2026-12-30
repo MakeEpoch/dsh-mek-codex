@@ -100,31 +100,28 @@ export function Desk({ threads, projects, select, filtered, reset }) {
   );
 }
 
-export function ChatHeading({ title, cwd, project, agent, state }) {
+export function ChatHeading({ title, cwd, project, agent, accountLabel }) {
   return h(
-    React.Fragment,
-    null,
-    h(
-      'div',
-      { className: 'cp-chat-heading' },
-      h('h2', { title }, title),
-      agent &&
-        h('span', { title: cwd }, [agentLabel(agent), project || basename(cwd)].filter(Boolean).join(' · ')),
-    ),
-    h('span', { className: 'cp-spacer' }),
-    state && h('span', { className: 'cp-state', 'data-state': state }, state),
+    'div',
+    { className: 'cp-chat-heading' },
+    h('h2', { title }, title),
+    agent && h('span', { title: [cwd, accountLabel].filter(Boolean).join(' · ') }, [agentLabel(agent), project || basename(cwd), accountLabel].filter(Boolean).join(' · ')),
   );
 }
 
-export function ChatTabs({ tasks, projects = [], selectedId, select, drafts, closeCurrentRef }) {
+export function useOpenChatTabs(selectedId) {
   const [ids, setIds] = React.useState(storedTabIds);
-  const current = React.useRef(null);
   React.useEffect(() => {
     if (selectedId) setIds((prev) => (prev.includes(selectedId) ? prev : [...prev, selectedId]));
   }, [selectedId]);
   React.useEffect(() => {
     try { globalThis.localStorage?.setItem(OPEN_TABS_KEY, JSON.stringify(ids)); } catch { /* storage is optional */ }
   }, [ids]);
+  return [ids, setIds];
+}
+
+export function ChatTabs({ tasks, projects = [], selectedId, select, drafts, closeCurrentRef, ids, onCloseTab }) {
+  const current = React.useRef(null);
   // Only offer tabs backed by the current list. A removed or archived thread
   // must not be reopened from an old snapshot.
   const threads = new Map(tasks.map((t) => [t.id, t]));
@@ -140,7 +137,7 @@ export function ChatTabs({ tasks, projects = [], selectedId, select, drafts, clo
   }, [selectedId, tabs.length]);
   function close(index) {
     const id = tabs[index].id;
-    setIds((prev) => prev.filter((key) => key !== id));
+    onCloseTab(id);
     if (selectedId === id) select((tabs[index + 1] || tabs[index - 1])?.id || null);
   }
   React.useEffect(() => {
@@ -155,7 +152,7 @@ export function ChatTabs({ tasks, projects = [], selectedId, select, drafts, clo
       if (closeCurrentRef.current) closeCurrentRef.current = null;
     };
   }, [closeCurrentRef, selectedId, tabs]);
-  if (tabs.length < (selectedId ? 2 : 1)) return null;
+  if (!tabs.length) return null;
   return h(
     'nav',
     { className: 'cp-tabs', 'aria-label': '已打开的聊天' },

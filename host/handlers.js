@@ -1,9 +1,13 @@
-import { mkdirSync, writeFileSync } from 'node:fs';
-import { join, isAbsolute } from 'node:path';
+import { constants, mkdirSync, writeFileSync } from 'node:fs';
+import { access, realpath, stat } from 'node:fs/promises';
+import { homedir } from 'node:os';
+import { isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { badRequest, clampLimit, mapThread, messageInput } from './helpers.js';
 import { MAX_PAGE, MAX_TURNS_PAGE, MAX_BODY_BYTES } from './constants.js';
 import { readTurnPage } from './turn-history.js';
+import { transcriptTurn } from './turn-items.js';
+import { createItemDetails } from './item-details.js';
 import { classifyPinnedThread, createThreadPin, localPinnedIds } from './thread-pin.js';
 
 const ALL_THREAD_SOURCES = ['cli', 'vscode', 'exec', 'appServer', 'subAgent', 'subAgentReview', 'subAgentCompact', 'subAgentThreadSpawn', 'subAgentOther', 'unknown'];
@@ -21,10 +25,6 @@ function threadSettings(result, defaults = {}) {
 export function createHandlers(runtime, hub, store, approvals, stateDir, navigation, observer, localActivity, projects) {
   const sending = new Set();
   const activeTurns = new Set();
-  const configuredTurnLimit = Number.parseInt(process.env.MEK_MAX_ACTIVE_TURNS || '1', 10);
-  const activeTurnLimit = Number.isInteger(configuredTurnLimit) && configuredTurnLimit > 0
-    ? Math.min(configuredTurnLimit, 8)
-    : 1;
   const changingProjects = new Set();
   const pinThread = createThreadPin({ runtime, navigation, store });
   const mutations = new Set();
@@ -129,16 +129,16 @@ export function createHandlers(runtime, hub, store, approvals, stateDir, navigat
 
   async function listTurns(payload) {
     if (!payload.threadId) throw badRequest('缺少 threadId');
-    const view = payload.view === 'summary' ? 'summary' : 'full';
+    const view = ['summary', 'transcript'].includes(payload.view) ? payload.view : 'full';
     const params = {
       threadId: String(payload.threadId),
       limit: clampLimit(payload.limit, MAX_TURNS_PAGE),
-      itemsView: view,
+      itemsView: view === 'summary' ? 'summary' : 'full',
       sortDirection: 'desc',
     };
     if (payload.cursor) params.cursor = String(payload.cursor);
     const reader = payload.cursor && payload.source === 'shared' && observer ? observer : runtime;
-    const result = await readTurnPage(reader, params, 60_000);
+    const result = await readTurnPage(reader, params, 60_000, view === 'transcript' ? transcriptTurn : undefined);
     const turns = Array.isArray(result?.data) ? result.data : [];
     return {
       turns,
@@ -149,6 +149,27 @@ export function createHandlers(runtime, hub, store, approvals, stateDir, navigat
     };
   }
 
+  async function handoffSource({ threadId }) {
+    if (typeof threadId !== 'string' || !threadId) throw badRequest('缺少 threadId');
+    const { thread } = await runtime.request('thread/read', { threadId, includeTurns: false }, 4000);
+    const path = thread?.path;
+    if (typeof path !== 'string' || !isAbsolute(path) || !path.endsWith('.jsonl')) return { path: null };
+    const home = resolve(runtime.config?.codexHome || process.env.CODEX_HOME || join(homedir(), '.codex'));
+    try {
+      const canonicalHome = await realpath(home);
+      const file = await realpath(path);
+      const inSessions = ['sessions', 'archived_sessions'].some(dir => {
+        const part = relative(join(canonicalHome, dir), file);
+        return part && !isAbsolute(part) && part !== '..' && !part.startsWith('..' + sep);
+      });
+      if (!inSessions || !file.endsWith('.jsonl')) return { path: null };
+      const info = await stat(file);
+      if (!info.isFile() || !info.size) return { path: null };
+      await access(file, constants.R_OK);
+      return { path: file, cwd: thread.cwd };
+    } catch { return { path: null }; }
+  }
+
   async function readThreadMeta(payload) {
     if (!payload.threadId) throw badRequest('缺少 threadId');
     const threadId = String(payload.threadId);
@@ -156,6 +177,8 @@ export function createHandlers(runtime, hub, store, approvals, stateDir, navigat
     if (!result?.thread) throw badRequest('线程不存在');
     const nav = await navigation?.snapshot();
     const meta = { ...mapThread(result.thread), ...classifyPinnedThread(result.thread, nav?.classify(result.thread), store) };
+    const readState = result.readState ?? null;
+    if (payload.countTurns === false) return { ...meta, readState, presence: presenceOf(threadId) };
     let count = 0;
     let cursor = null;
     let pages = 0;
@@ -174,7 +197,7 @@ export function createHandlers(runtime, hub, store, approvals, stateDir, navigat
         break;
       }
     } while (cursor);
-    return { ...meta, readState: result.readState ?? null, turnCount: count, turnCountTruncated: truncated, presence: presenceOf(threadId) };
+    return { ...meta, readState, turnCount: count, turnCountTruncated: truncated, presence: presenceOf(threadId) };
   }
 
   async function markRead(payload) {
@@ -322,9 +345,6 @@ export function createHandlers(runtime, hub, store, approvals, stateDir, navigat
       if (receipt && (hub.threadState(threadId).running || hub.threadState(threadId).threadStatus === 'active')) {
         throw badRequest('会话正在运行，请对当前轮次追加指令或等待完成', 'turn-active');
       }
-      if (!activeTurns.has(threadId) && activeTurnCount() >= activeTurnLimit) {
-        throw badRequest(`当前最多同时运行 ${activeTurnLimit} 个轮次，请等待其他轮次完成后再发送`, 'turn-capacity');
-      }
       activeTurns.add(threadId);
       const requestReceipts = receipt ? { ...record.requestReceipts, [receipt.requestId]: receipt } : null;
       const newThread = runtime.owns.get(threadId)?.newThread;
@@ -430,6 +450,14 @@ export function createHandlers(runtime, hub, store, approvals, stateDir, navigat
     if (!threadId) throw badRequest('缺少 threadId');
     const result = await runtime.request('thread/queue/list', { threadId }, 30_000);
     return { data: result?.data ?? [] };
+  }
+
+  async function queueDelete(payload) {
+    const threadId = String(payload?.threadId ?? '');
+    const queuedSubmissionId = String(payload?.queuedSubmissionId ?? '');
+    if (!threadId || !queuedSubmissionId) throw badRequest('缺少会话 ID 或队列消息 ID');
+    if (!runtime.isOwned(threadId)) throw badRequest('尚未接入该会话', 'not-owned');
+    return runtime.request('thread/queue/delete', { threadId, queuedSubmissionId }, 30_000);
   }
 
   function eventBatch(events, full = false, baseline = false) {
@@ -685,11 +713,13 @@ export function createHandlers(runtime, hub, store, approvals, stateDir, navigat
   return {
     operations: { mutate, presenceOf, resumeThread, sendTurn, steerTurn, interruptTurn, reconcile,
       startBotThread: payload => startThread(payload, true) },
-    health: () => ({ ...runtime.snapshot(), activeTurns: activeTurnCount(), activeTurnLimit }),
+    health: () => ({ ...runtime.snapshot(), activeTurns: activeTurnCount() }),
     restart: () => runtime.restart(),
     'release.all': releaseAll,
     list: listThreads,
     turns: listTurns,
+    'item.detail': createItemDetails(runtime, observer),
+    'thread.handoffSource': handoffSource,
     read: readThreadMeta,
     'read.mark': markRead,
     models: listModels,
@@ -701,6 +731,7 @@ export function createHandlers(runtime, hub, store, approvals, stateDir, navigat
     interrupt: serialized(interruptTurn),
     'queue.add': serialized(queueAdd),
     'queue.list': queueList,
+    'queue.delete': serialized(queueDelete),
     eventBatch,
     events: pollEvents,
     presence: presencePayload,

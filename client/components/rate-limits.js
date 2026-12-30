@@ -1,6 +1,8 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { RATE_LIMITS_PATCH, RATE_LIMITS_SNAPSHOT, RATE_LIMITS_TOPIC } from '../../shared/rate-limits.js';
+import { QUOTA_CACHE_MS, RATE_LIMITS_PATCH, RATE_LIMITS_SNAPSHOT, RATE_LIMITS_TOPIC, accountRateLimitsTopic } from '../../shared/rate-limits.js';
 import { DisclosurePopover } from './popover.js';
+import { LOCAL_CODEX_ACCOUNT } from '../../shared/codex-accounts.js';
+import { quotaMemory } from '../quota-memory.js';
 
 const h = React.createElement;
 const empty = { status: 'loading', buckets: [], resetCredits: null };
@@ -141,14 +143,32 @@ function ResetCards({ client, onBack, onUpdated }) {
             onClick: () => { setSelected(card); setMessage(''); } }, card.canRedeem ? '使用重置额度' : '暂不可用')))));
 }
 
-export function RateLimits({ client, sharedEvents, connected, menuName, inline, compact, revision }) {
-  const [snapshot, setSnapshot] = useState(empty);
+export function RateLimits({ client, sharedEvents, connected, menuName, inline, compact, account }) {
+  const accountId = account?.id === LOCAL_CODEX_ACCOUNT ? undefined : account?.id;
+  const accountLabel = account?.loginLabel || account?.label;
+  const memory = quotaMemory(client);
+  const cacheKey = JSON.stringify(['codex', accountId, accountLabel]);
+  const [entry, setEntry] = useState(() => memory.get(cacheKey));
+  const latest = useRef(entry);
+  const snapshot = (entry?.key === cacheKey ? entry : memory.get(cacheKey))?.snapshot ?? empty;
   const [refreshing, setRefreshing] = useState(false);
   const [failed, setFailed] = useState(false);
   const [showCards, setShowCards] = useState(false);
   const pending = useRef(null), updates = useRef(0);
+  const color = account?.color || (accountId ? 'teal' : 'blue');
+  const events = accountId && !sharedEvents?.topicFamilies ? undefined : sharedEvents;
+  const topic = accountId ? accountRateLimitsTopic(accountId) : RATE_LIMITS_TOPIC;
   const supported = typeof client?.rateLimits === 'function';
-  const load = useCallback(async () => {
+  const update = useCallback((data, patch = false) => {
+    const previous = latest.current?.key === cacheKey ? latest.current.snapshot : memory.get(cacheKey)?.snapshot ?? empty;
+    const next = patch ? { ...previous, ...data } : data;
+    const stored = { key: cacheKey, snapshot: next, until: Date.now() + QUOTA_CACHE_MS };
+    if (next.status === 'ready') memory.set(cacheKey, stored);
+    else if (next.status === 'loading') memory.delete(cacheKey);
+    latest.current = stored;
+    setEntry(stored);
+  }, [memory, cacheKey]);
+  const load = useCallback(async (force = false) => {
     if (!connected || !supported || pending.current) return;
     const controller = new AbortController();
     pending.current = controller;
@@ -156,8 +176,8 @@ export function RateLimits({ client, sharedEvents, connected, menuName, inline, 
     setRefreshing(true);
     setFailed(false);
     try {
-      const result = await client.rateLimits(controller.signal);
-      if (!controller.signal.aborted && version === updates.current) setSnapshot(result);
+      const result = await client.rateLimits(controller.signal, accountId, force);
+      if (!controller.signal.aborted && version === updates.current) update(result);
     } catch {
       if (!controller.signal.aborted) setFailed(true);
     } finally {
@@ -166,10 +186,12 @@ export function RateLimits({ client, sharedEvents, connected, menuName, inline, 
         setRefreshing(false);
       }
     }
-  }, [client, connected, supported]);
+  }, [client, connected, supported, accountId, update]);
 
   useEffect(() => {
-    setSnapshot(empty);
+    const saved = memory.get(cacheKey);
+    latest.current = saved;
+    setEntry(saved);
     setFailed(false);
     setRefreshing(false);
     setShowCards(false);
@@ -179,37 +201,39 @@ export function RateLimits({ client, sharedEvents, connected, menuName, inline, 
       if (document.hidden) {
         stop?.();
         stop = undefined;
-      } else if (sharedEvents && !stop) {
-        stop = sharedEvents.subscribe(RATE_LIMITS_TOPIC, (event, data) => {
-          if (event === RATE_LIMITS_SNAPSHOT) setSnapshot(data);
-          else if (event === RATE_LIMITS_PATCH) setSnapshot(previous => ({ ...previous, ...data }));
-          else if (event === 'lost') setSnapshot(empty);
-          else return;
+      } else if (events && !stop) {
+        stop = events.subscribe(topic, (event, data) => {
+          if (event === RATE_LIMITS_SNAPSHOT) update(data);
+          else if (event === RATE_LIMITS_PATCH) update(data, true);
+          else if (event !== 'lost') return;
           if (event === 'lost' || data?.status === 'loading') setShowCards(false);
           updates.current++;
           setFailed(false);
         });
       }
     }
-    if (sharedEvents) {
+    if (events) {
       document.addEventListener('visibilitychange', syncVisibility);
       syncVisibility();
-    } else void load();
+    } else if (!(saved?.until > Date.now())) void load();
     return () => {
       document.removeEventListener('visibilitychange', syncVisibility);
       stop?.();
       pending.current?.abort();
       pending.current = null;
     };
-  }, [connected, load, sharedEvents, supported]);
+  }, [connected, load, events, supported, topic, memory, cacheKey, update]);
 
-  useEffect(()=>{ if (revision) void load(); },[revision,load]);
   if (!supported) return null;
-  const buckets = connected ? snapshot.buckets : [];
+  const buckets = snapshot.buckets;
   const withWindows = buckets.filter(bucket => bucket.primary || bucket.secondary);
   const leading = withWindows.find(bucket => bucket.id === 'codex') ?? withWindows[0];
-  const featured = [leading?.primary, leading?.secondary].find(window => window?.windowDurationMins === 10_080)
-    ?? leading?.primary ?? leading?.secondary;
+  const windows = [leading?.primary, leading?.secondary].filter(Boolean);
+  const weekly = windows.find(window => window.windowDurationMins === 10_080);
+  const short = windows.find(window => window.windowDurationMins > 0 && window.windowDurationMins <= 1440);
+  const featured = weekly ?? windows[0];
+  const compactWindows = short && weekly ? [short, weekly] : featured ? [featured] : [];
+  const compactLabel = compactWindows.map(window => `${windowLabel(window, window === leading?.secondary)}剩余 ${remaining(window)}%`).join(' · ');
   const percent = featured ? remaining(featured) : null;
   const quotaLabel = featured ? `${windowLabel(featured, featured === leading?.secondary)}剩余 ${percent}%` : null;
   const plan = plans.get((buckets.find(bucket => bucket.id === 'codex') ?? leading)?.planType);
@@ -220,25 +244,30 @@ export function RateLimits({ client, sharedEvents, connected, menuName, inline, 
   else if (refreshing || snapshot.status === 'loading') message = '正在读取…';
   else if (snapshot.status === 'ready' && !hasData) message = '当前登录方式未提供 Codex 额度';
 
-  const canViewCards = typeof client.rateLimitResetCards === 'function' && typeof client.consumeRateLimitResetCard === 'function';
+  const canViewCards = !accountId && typeof client.rateLimitResetCards === 'function' && typeof client.consumeRateLimitResetCard === 'function';
   const updateAfterReset = next => {
-    if (!next) { void load(); return; }
+    if (!next) { void load(true); return; }
     updates.current++;
-    setSnapshot(next);
+    update(next);
   };
   const cardsOpen = showCards && connected && canViewCards;
   const inlineDetails = h('section', null,
-    h('strong', null, 'Codex', plan ? ' · ' + plan : ''),
+    h('strong', null, accountLabel || 'Codex', plan ? ' · ' + plan : ''),
     message && h('small', { role: 'status' }, message),
     ...buckets.map(bucket => h(QuotaBucket, { key: bucket.id, bucket, compact: true, titled: buckets.length > 1 || bucket.id !== 'codex' })),
-    connected && snapshot.resetCredits != null && h('button', { className: 'cp-link', disabled: !canViewCards, onClick: () => setShowCards(true) }, '额度重置卡 · ' + snapshot.resetCredits),
+    connected && canViewCards && snapshot.resetCredits != null && h('button', { className: 'cp-link', onClick: () => setShowCards(true) }, '额度重置卡 · ' + snapshot.resetCredits),
     cardsOpen && h(ResetCards, { client, onBack: () => setShowCards(false), onUpdated: updateAfterReset }));
   if (compact) return h(DisclosurePopover, {
     className: 'cp-compact-quota',
-    summary: { 'aria-label': 'Codex额度', title: quotaLabel ?? 'Codex额度', className: 'cp-compact-usage-trigger' },
+    summary: {
+      'aria-label': ['Codex 额度', accountLabel, compactLabel].filter(Boolean).join(' · '),
+      title: [accountLabel, compactLabel].filter(Boolean).join(' · ') || 'Codex额度',
+      'data-account-color': color,
+      className: 'cp-compact-usage-trigger cp-account-quota',
+    },
     trigger: h(React.Fragment, null,
-      h('span', { className: 'cp-agent-quota-icon', 'data-agent': 'codex' }, h('span', { className: 'cp-codex-dot' }, 'S')),
-      h('span', { className: 'cp-compact-percent' }, percent == null ? '–' : `${percent}%`)),
+      h('span', { className: 'cp-account-quota-dot', 'aria-hidden': true }),
+      h('span', { className: 'cp-compact-percent' }, compactWindows.map(remaining).join('/') || '–')),
   }, h('div', { className: 'cp-popover cp-usage-detail' }, inlineDetails));
   if (inline) return inlineDetails;
   return h(DisclosurePopover, { className: 'cp-rate-limits', name: menuName, onClose: () => setShowCards(false),
@@ -248,7 +277,7 @@ export function RateLimits({ client, sharedEvents, connected, menuName, inline, 
     ? h(ResetCards, { client, onBack: () => setShowCards(false), onUpdated: updateAfterReset })
     : h(React.Fragment, null,
     h('header', { className: 'cp-quota-line' }, h('strong', null, '额度'),
-      h('button', { type: 'button', className: 'cp-link', onClick: load, disabled: !connected || refreshing }, '刷新额度')),
+      h('button', { type: 'button', className: 'cp-link', onClick: () => load(true), disabled: !connected || refreshing }, '刷新额度')),
     plan ? h('p', { className: 'cp-quota-status' }, `额度来源 · ${plan} 计划`) : null,
     message ? h('p', { className: 'cp-quota-status', role: 'status' }, message) : null,
     ...buckets.map(bucket => h(QuotaBucket, { key: bucket.id, bucket, titled: buckets.length > 1 || bucket.id !== 'codex' })),

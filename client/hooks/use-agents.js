@@ -8,6 +8,23 @@ export function setAgentEnabled(client, id, enabled) {
 
 export function useAgents(client, events, connected) {
   const [catalog, setCatalog] = useState([]);
+  const [accounts, setAccounts] = useState({});
+  const accountSeq = useRef(0);
+  const refreshAccounts = useCallback(async () => {
+    if (!client.call) return;
+    const seq = ++accountSeq.current;
+    const rows = await client.call('agents.accounts');
+    if (seq === accountSeq.current && rows && !Array.isArray(rows)) setAccounts(rows);
+  }, [client]);
+  useEffect(() => {
+    void refreshAccounts().catch(() => {});
+    if (!events) return;
+    return events.subscribe('agents.accounts', (event, data) => {
+      if (event !== 'accounts') return;
+      ++accountSeq.current;
+      setAccounts(data);
+    });
+  }, [events, refreshAccounts]);
   const [sessions, setSessions] = useState([]);
   const [error, setError] = useState('');
   const seq = useRef(0);
@@ -67,7 +84,7 @@ export function useAgents(client, events, connected) {
       }
     });
   }, [client, events, refresh]);
-  return { catalog, sessions, error, refresh, detect };
+  return { catalog, accounts, refreshAccounts, sessions, error, refresh, detect };
 }
 
 export function preferredAgent(project, catalog) {
